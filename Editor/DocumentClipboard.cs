@@ -56,15 +56,6 @@ namespace Lumerith.GroupGraph.Editor
                 var originalIds = clone.Nodes.Select(node => node.Id).ToArray();
                 if (originalIds.Any(string.IsNullOrEmpty) || originalIds.Distinct().Count() != originalIds.Length) return Array.Empty<string>();
                 var lookup = clone.Nodes.ToDictionary(node => node.Id);
-                foreach (var edge in clone.Edges)
-                {
-                    if (edge == null || !lookup.TryGetValue(edge.SourceId, out var source) || !lookup.TryGetValue(edge.TargetId, out var target) ||
-                        source.OutputPorts == null || !source.OutputPorts.Contains(edge.Port) || (canConnect != null && !canConnect(source, edge.Port, target)))
-                    {
-                        Debug.LogWarning("Copied connections are incompatible with the destination graph; paste was cancelled.");
-                        return Array.Empty<string>();
-                    }
-                }
                 var serialized = new SerializedObject(clone);
                 serialized.Update();
                 var list = serialized.FindProperty("Nodes");
@@ -77,6 +68,18 @@ namespace Lumerith.GroupGraph.Editor
                 serialized.ApplyModifiedPropertiesWithoutUndo();
                 var map = new Dictionary<string, string>();
                 for (int i = 0; i < newIds.Length; i++) map.Add(originalIds[i], newIds[i]);
+                var references = new CopyReferenceMap(map, new Dictionary<string, string>());
+                foreach (var node in clone.Nodes)
+                    if (node is ICopyReferenceRemapper remapper) remapper.RemapCopiedReferences(references);
+                foreach (var edge in clone.Edges)
+                {
+                    if (edge == null || !lookup.TryGetValue(edge.SourceId, out var source) || !lookup.TryGetValue(edge.TargetId, out var target) ||
+                        source.OutputPorts == null || !source.OutputPorts.Contains(edge.Port) || (canConnect != null && !canConnect(source, edge.Port, target)))
+                    {
+                        Debug.LogWarning("Copied connections are incompatible with the destination graph; paste was cancelled.");
+                        return Array.Empty<string>();
+                    }
+                }
                 var offset = new Vector2(32f, 32f) * (_pasteCount + 1);
                 Undo.IncrementCurrentGroup();
                 Undo.RecordObject(document, "Paste Nodes");
@@ -117,11 +120,16 @@ namespace Lumerith.GroupGraph.Editor
             clone.hideFlags = HideFlags.HideAndDontSave;
             try
             {
+                var oldId = clone.Entry.Id;
                 var id = Guid.NewGuid().ToString("N");
                 var serialized = new SerializedObject(clone);
                 serialized.Update();
                 serialized.FindProperty("Entry").FindPropertyRelative("_id").stringValue = id;
                 serialized.ApplyModifiedPropertiesWithoutUndo();
+                var entries = new Dictionary<string, string>();
+                if (!string.IsNullOrEmpty(oldId)) entries.Add(oldId, id);
+                if (clone.Entry is ICopyReferenceRemapper remapper)
+                    remapper.RemapCopiedReferences(new CopyReferenceMap(new Dictionary<string, string>(), entries));
                 Undo.IncrementCurrentGroup();
                 Undo.RecordObject(document, "Paste Entry");
                 document.InsertEntry(index, clone.Entry);

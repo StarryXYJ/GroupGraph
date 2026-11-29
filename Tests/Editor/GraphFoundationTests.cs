@@ -20,10 +20,28 @@ namespace Lumerith.GroupGraph.Tests
     [NodeInspector(typeof(CustomInspectorNode))]
     public sealed class CustomInspectorNodeEditor : NodeInspector { }
     [Serializable, NodeMenu("Labeled Node", "Tools/Testing")] public sealed class CategorizedTestNode : TestNodeBase { }
+    [Serializable] public sealed class ReferenceNode : TestNodeBase, ICopyReferenceRemapper
+    {
+        public string TargetId;
+        public bool Fail;
+        public void RemapCopiedReferences(CopyReferenceMap references)
+        {
+            if (Fail) throw new InvalidOperationException("Remapping failed");
+            if (references.TryGetNodeId(TargetId, out var mapped)) TargetId = mapped;
+        }
+    }
     [Serializable] public abstract class OtherNodeBase : NodeData { }
     [Serializable] public sealed class OtherNode : OtherNodeBase { }
     [Serializable] public abstract class TestEntryBase : EntryData { }
     [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; }
+    [Serializable] public sealed class ReferenceEntry : TestEntryBase, ICopyReferenceRemapper
+    {
+        public string ReferenceId;
+        public void RemapCopiedReferences(CopyReferenceMap references)
+        {
+            if (references.TryGetEntryId(ReferenceId, out var mapped)) ReferenceId = mapped;
+        }
+    }
     [Serializable, EntryMenu("Labeled Entry", "Tools/Testing")] public sealed class CategorizedTestEntry : TestEntryBase { [Header("Settings")] public int Amount; }
     [EntryInspector(typeof(CategorizedTestEntry))]
     public sealed class CategorizedTestEntryInspector : EntryInspector { }
@@ -285,6 +303,42 @@ namespace Lumerith.GroupGraph.Tests
                 UnityEngine.Object.DestroyImmediate(target);
                 UnityEngine.Object.DestroyImmediate(asset);
             }
+        }
+
+        [Test]
+        public void ClipboardRemapsDeclaredReferencesAndCancelsOnFailure()
+        {
+            var source = ScriptableObject.CreateInstance<TestGraph>();
+            var target = ScriptableObject.CreateInstance<TestGraph>();
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new ReferenceNode();
+                var second = new ReferenceNode();
+                first.TargetId = second.Id;
+                second.TargetId = "external";
+                source.AddNode(first);
+                source.AddNode(second);
+                var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+                var copyGraph = clipboard.GetMethod("CopyGraph");
+                var pasteGraph = clipboard.GetMethod("PasteGraph");
+                var token = (string)copyGraph.Invoke(null, new object[] { source, new[] { first.Id, second.Id } });
+                var ids = (System.Collections.Generic.IReadOnlyList<string>)pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                Assert.AreEqual(ids[1], ((ReferenceNode)target.Nodes[0]).TargetId);
+                Assert.AreEqual("external", ((ReferenceNode)target.Nodes[1]).TargetId);
+                Assert.AreEqual(second.Id, first.TargetId);
+                first.Fail = true;
+                token = (string)copyGraph.Invoke(null, new object[] { source, new[] { first.Id } });
+                Assert.Throws<System.Reflection.TargetInvocationException>(() => pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null }));
+                Assert.AreEqual(2, target.Nodes.Count);
+                var entry = new ReferenceEntry();
+                entry.ReferenceId = entry.Id;
+                var entryToken = (string)clipboard.GetMethod("CopyEntry").Invoke(null, new object[] { entry });
+                var newId = (string)clipboard.GetMethod("PasteEntry").Invoke(null, new object[] { entryToken, group, typeof(TestEntryBase), 0 });
+                Assert.AreEqual(newId, ((ReferenceEntry)group.Entries[0]).ReferenceId);
+                Assert.AreEqual(entry.Id, entry.ReferenceId);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(source); UnityEngine.Object.DestroyImmediate(target); UnityEngine.Object.DestroyImmediate(group); }
         }
 
         [Test]
