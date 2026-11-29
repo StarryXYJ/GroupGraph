@@ -20,6 +20,7 @@ namespace Lumerith.GroupGraph
             var nodes = new Dictionary<string, NodeData>(StringComparer.Ordinal);
             var duplicateIds = new HashSet<string>(StringComparer.Ordinal);
             var ports = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var inputs = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             for (int i = 0; i < graph.Nodes.Count; i++)
             {
                 var node = graph.Nodes[i];
@@ -30,18 +31,31 @@ namespace Lumerith.GroupGraph
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 try
                 {
-                    var outputPorts = node.OutputPorts;
+                    var outputPorts = node.OutputSlots;
                     if (outputPorts == null) issues.Add(new GraphIssue("port.list.null", $"Node '{node.Id}' returned a null output port list."));
                     else foreach (var port in outputPorts)
                     {
-                        if (string.IsNullOrWhiteSpace(port)) issues.Add(new GraphIssue("port.id.empty", $"Node '{node.Id}' has an empty output port ID."));
-                        else if (!names.Add(port)) issues.Add(new GraphIssue("port.id.duplicate", $"Node '{node.Id}' has duplicate output port '{port}'."));
+                        if (port == null || string.IsNullOrWhiteSpace(port.Id)) issues.Add(new GraphIssue("port.id.empty", $"Node '{node.Id}' has an empty output port ID."));
+                        else if (!names.Add(port.Id)) issues.Add(new GraphIssue("port.id.duplicate", $"Node '{node.Id}' has duplicate output port '{port.Id}'."));
                     }
                 }
                 catch (Exception exception) { issues.Add(new GraphIssue("port.enumeration.failed", $"Node '{node.Id}' output ports failed: {exception.Message}")); }
                 ports.Add(node.Id, names);
+                var inputNames = new HashSet<string>(StringComparer.Ordinal);
+                try
+                {
+                    var inputSlots = node.InputSlots;
+                    if (inputSlots == null) issues.Add(new GraphIssue("port.list.null", $"Node '{node.Id}' returned a null input port list."));
+                    else foreach (var slot in inputSlots)
+                    {
+                        if (slot == null || string.IsNullOrWhiteSpace(slot.Id)) issues.Add(new GraphIssue("port.id.empty", $"Node '{node.Id}' has an empty input port ID."));
+                        else if (!inputNames.Add(slot.Id)) issues.Add(new GraphIssue("port.id.duplicate", $"Node '{node.Id}' has duplicate input port '{slot.Id}'."));
+                    }
+                }
+                catch (Exception exception) { issues.Add(new GraphIssue("port.enumeration.failed", $"Node '{node.Id}' input ports failed: {exception.Message}")); }
+                inputs.Add(node.Id, inputNames);
             }
-            var edges = new HashSet<(string, string, string)>();
+            var edges = new HashSet<(string, string, string, string)>();
             for (int i = 0; i < graph.Edges.Count; i++)
             {
                 var edge = graph.Edges[i];
@@ -52,7 +66,9 @@ namespace Lumerith.GroupGraph
                     issues.Add(new GraphIssue("edge.port.invalid", $"Edge at index {i} refers to an unavailable output port '{edge.Port}'."));
                 if (string.IsNullOrWhiteSpace(edge.TargetId) || !nodes.ContainsKey(edge.TargetId) || duplicateIds.Contains(edge.TargetId))
                     issues.Add(new GraphIssue("edge.target.invalid", $"Edge at index {i} has a missing or ambiguous target node."));
-                if (!edges.Add((edge.SourceId, edge.Port, edge.TargetId))) issues.Add(new GraphIssue("edge.duplicate", $"Edge at index {i} is duplicated."));
+                else if (!inputs[edge.TargetId].Contains(edge.TargetPort))
+                    issues.Add(new GraphIssue("edge.input.invalid", $"Edge at index {i} refers to an unavailable input port '{edge.TargetPort}'."));
+                if (!edges.Add((edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort))) issues.Add(new GraphIssue("edge.duplicate", $"Edge at index {i} is duplicated."));
             }
             return issues;
         }

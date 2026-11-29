@@ -18,6 +18,8 @@ namespace Lumerith.GroupGraph.Editor
         private Vector2 _listScroll;
         private Vector2 _inspectorScroll;
         private InspectorStore<EntryInspector> _entryInspectors;
+        private bool _focusListOnNextGUI;
+        private bool _focusEntryName;
         protected abstract Type EntryBaseType { get; }
         protected virtual Type DocumentType => typeof(GroupDocument);
         protected virtual void OnEntryOpened(EntryData entry) { }
@@ -50,6 +52,13 @@ namespace Lumerith.GroupGraph.Editor
             EnsureList();
             RetainEntryInspectors();
             _serialized.Update();
+            if (_focusListOnNextGUI && Event.current.type == EventType.Layout)
+            {
+                GUI.FocusControl(null);
+                GUIUtility.keyboardControl = 0;
+                EditorGUIUtility.editingTextField = false;
+                _focusListOnNextGUI = false;
+            }
             bool missingTypes = ManagedReferenceSafety.HasMissing(_document);
             bool missing = missingTypes || _document.Entries.Any(entry => entry == null);
             if (missingTypes) EditorGUILayout.HelpBox(ManagedReferenceSafety.Describe(_document), MessageType.Error);
@@ -71,7 +80,21 @@ namespace Lumerith.GroupGraph.Editor
                 EditorGUILayout.LabelField("Entry", EditorStyles.boldLabel);
                 _inspectorScroll = EditorGUILayout.BeginScrollView(_inspectorScroll);
                 if (_list.index >= 0 && _list.index < _document.Entries.Count)
-                    DrawEntry(_serialized.FindProperty("_entries").GetArrayElementAtIndex(_list.index));
+                {
+                    var entry = _serialized.FindProperty("_entries").GetArrayElementAtIndex(_list.index);
+                    var name = entry.FindPropertyRelative("_name");
+                    var current = _document.Entries[_list.index];
+                    GUI.SetNextControlName("GroupGraph.EntryName");
+                    EditorGUI.BeginChangeCheck();
+                    var edited = EditorGUILayout.TextField("Name", string.IsNullOrWhiteSpace(name.stringValue) ? DefaultEntryName(current.GetType()) : name.stringValue);
+                    if (EditorGUI.EndChangeCheck()) name.stringValue = edited;
+                    if (_focusEntryName && Event.current.type == EventType.Repaint)
+                    {
+                        EditorGUI.FocusTextInControl("GroupGraph.EntryName");
+                        _focusEntryName = false;
+                    }
+                    DrawEntry(entry);
+                }
                 else EditorGUILayout.HelpBox("Select an entry to edit its parameters.", MessageType.Info);
                 EditorGUILayout.EndScrollView();
                 EditorGUILayout.EndVertical();
@@ -99,9 +122,20 @@ namespace Lumerith.GroupGraph.Editor
                 if (index < 0 || index >= _document.Entries.Count) return;
                 var entry = _document.Entries[index];
                 if (entry == null) { EditorGUI.LabelField(rect, "Missing entry type"); return; }
-                var metadata = (EntryMenuAttribute)Attribute.GetCustomAttribute(entry.GetType(), typeof(EntryMenuAttribute));
-                EditorGUI.LabelField(rect, string.IsNullOrWhiteSpace(metadata?.Name) ? ObjectNames.NicifyVariableName(entry.GetType().Name) : metadata.Name);
+                var nameProperty = _serialized.FindProperty("_entries").GetArrayElementAtIndex(index).FindPropertyRelative("_name");
+                var displayName = string.IsNullOrWhiteSpace(nameProperty.stringValue) ? DefaultEntryName(entry.GetType()) : nameProperty.stringValue;
+                EditorGUI.LabelField(rect, displayName);
                 var evt = Event.current;
+                if (evt.type == EventType.ContextClick && rect.Contains(evt.mousePosition))
+                {
+                    _list.index = index;
+                    var id = entry.Id;
+                    var screenPosition = GUIUtility.GUIToScreenPoint(evt.mousePosition);
+                    ShowEntryContextMenu(id, screenPosition);
+                    evt.Use();
+                    Repaint();
+                    return;
+                }
                 if (evt.type == EventType.MouseDown && evt.button == 0 && evt.clickCount == 2 && rect.Contains(evt.mousePosition))
                 {
                     _list.index = index;
@@ -122,6 +156,7 @@ namespace Lumerith.GroupGraph.Editor
                 list.index = Mathf.Min(list.index, _document.Entries.Count - 1);
             };
             _list.onAddCallback = list => ShowSearch(GUIUtility.GUIToScreenPoint(Event.current.mousePosition), null);
+            _list.onSelectCallback = list => { _focusListOnNextGUI = true; Repaint(); };
             _list.onReorderCallbackWithDetails = (list, oldIndex, newIndex) => Repaint();
         }
 
@@ -160,6 +195,62 @@ namespace Lumerith.GroupGraph.Editor
             ShowSearch(screenPosition, selectedId);
         }
 
+        private static string DefaultEntryName(Type type)
+        {
+            var metadata = (EntryMenuAttribute)Attribute.GetCustomAttribute(type, typeof(EntryMenuAttribute));
+            return string.IsNullOrWhiteSpace(metadata?.Name) ? ObjectNames.NicifyVariableName(type.Name) : metadata.Name;
+        }
+
+        private int IndexOfEntry(string id)
+        {
+            for (int i = 0; i < _document.Entries.Count; i++) if (_document.Entries[i] != null && _document.Entries[i].Id == id) return i;
+            return -1;
+        }
+
+        private void ShowEntryContextMenu(string id, Vector2 screenPosition)
+        {
+            var document = _document;
+            var menu = new GenericMenu();
+            menu.AddItem(new GUIContent("Insert Before"), false, () => { if (_document == document && IndexOfEntry(id) >= 0) ShowSearch(screenPosition, id, false); });
+            menu.AddItem(new GUIContent("Insert After"), false, () => { if (_document == document && IndexOfEntry(id) >= 0) ShowSearch(screenPosition, id); });
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Rename"), false, () => { if (_document == document && IndexOfEntry(id) >= 0) { _list.index = IndexOfEntry(id); _focusEntryName = true; Repaint(); } });
+            menu.AddItem(new GUIContent("Copy"), false, () =>
+            {
+                if (_document != document || ManagedReferenceSafety.HasMissing(document)) return;
+                var index = IndexOfEntry(id);
+                if (index < 0) return;
+                var token = DocumentClipboard.CopyEntry(document.Entries[index]);
+                if (token != null) EditorGUIUtility.systemCopyBuffer = token;
+            });
+            if (DocumentClipboard.CanPasteEntry(EditorGUIUtility.systemCopyBuffer, EntryBaseType))
+                menu.AddItem(new GUIContent("Paste After"), false, () =>
+                {
+                    if (_document != document || ManagedReferenceSafety.HasMissing(document)) return;
+                    var index = IndexOfEntry(id);
+                    if (index < 0) return;
+                    if (DocumentClipboard.PasteEntry(EditorGUIUtility.systemCopyBuffer, document, EntryBaseType, index + 1) != null)
+                    { _serialized.Update(); _list.index = index + 1; _focusListOnNextGUI = true; Repaint(); }
+                });
+            else menu.AddDisabledItem(new GUIContent("Paste After"));
+            menu.AddSeparator("");
+            menu.AddItem(new GUIContent("Delete"), false, () =>
+            {
+                if (_document != document || ManagedReferenceSafety.HasMissing(document)) return;
+                var index = IndexOfEntry(id);
+                if (index < 0) return;
+                Undo.RecordObject(document, "Remove Entry");
+                document.RemoveEntryAt(index);
+                EditorUtility.SetDirty(document);
+                RetainEntryInspectors();
+                _serialized.Update();
+                _list.index = Mathf.Min(index, document.Entries.Count - 1);
+                _focusListOnNextGUI = true;
+                Repaint();
+            });
+            menu.ShowAsContext();
+        }
+
         private void HandleClipboard(bool missing)
         {
             var evt = Event.current;
@@ -195,7 +286,7 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         // A null anchor means append. A missing anchor is rejected rather than silently inserting elsewhere.
-        private void ShowSearch(Vector2 screenPosition, string anchorId)
+        private void ShowSearch(Vector2 screenPosition, string anchorId, bool after = true)
         {
             var document = _document;
             if (_entrySearch == null)
@@ -212,15 +303,17 @@ namespace Lumerith.GroupGraph.Editor
                     int anchor = -1;
                     for (int i = 0; i < document.Entries.Count; i++) if (document.Entries[i].Id == anchorId) { anchor = i; break; }
                     if (anchor < 0) { Debug.LogWarning("The selected entry no longer exists; insertion was cancelled."); return; }
-                    index = anchor + 1;
+                    index = anchor + (after ? 1 : 0);
                 }
                 var entry = (EntryData)Activator.CreateInstance(type);
+                entry.Name = DefaultEntryName(type);
                 Undo.RecordObject(document, "Add Entry");
                 document.InsertEntry(index, entry);
                 EditorUtility.SetDirty(document);
                 EnsureList();
                 _serialized.Update();
                 _list.index = index;
+                _focusListOnNextGUI = true;
                 Repaint();
             });
             SearchWindow.Open(new SearchWindowContext(screenPosition), _entrySearch);

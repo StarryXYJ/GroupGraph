@@ -12,12 +12,15 @@ namespace Lumerith.GroupGraph.Editor
         private Type[] _types = Array.Empty<Type>();
         private Action<Type> _select;
         private bool _entries;
+        private (Type Type, string SlotName, object Value)[] _connected;
+        private Action<object> _selectConnected;
 
         public void Configure(IEnumerable<Type> types, Action<Type> select)
         {
             _types = types.ToArray();
             _select = select;
             _entries = false;
+            _connected = null;
         }
 
         public void ConfigureEntries(IEnumerable<Type> types, Action<Type> select)
@@ -25,14 +28,20 @@ namespace Lumerith.GroupGraph.Editor
             _types = types.ToArray();
             _select = select;
             _entries = true;
+            _connected = null;
         }
+
+        public void ConfigureConnected(IEnumerable<(Type Type, string SlotName, object Value)> items, Action<object> select)
+        { _connected = items.ToArray(); _selectConnected = select; _entries = false; }
 
         public List<SearchTreeEntry> CreateSearchTree(SearchWindowContext context)
         {
             var result = new List<SearchTreeEntry> { new SearchTreeGroupEntry(new GUIContent(_entries ? "Add Entry" : "Create Node"), 0) };
             var root = new Category();
-            foreach (var type in _types)
+            var items = _connected ?? _types.Select(type => (type, (string)null, (object)type)).ToArray();
+            foreach (var item in items)
             {
+                var type = item.Item1;
                 var metadata = (NodeMenuAttribute)Attribute.GetCustomAttribute(type, typeof(NodeMenuAttribute));
                 var entryMetadata = (EntryMenuAttribute)Attribute.GetCustomAttribute(type, typeof(EntryMenuAttribute));
                 var itemCategory = _entries ? entryMetadata?.Category : metadata?.Category;
@@ -46,7 +55,8 @@ namespace Lumerith.GroupGraph.Editor
                     category = child;
                 }
                 var displayName = string.IsNullOrWhiteSpace(itemName) ? ObjectNames.NicifyVariableName(type.Name) : itemName;
-                category.Items.Add((type, displayName));
+                if (item.Item2 != null) displayName += " · " + item.Item2;
+                category.Items.Add((type, displayName, item.Item3));
             }
             AppendEntries(result, root, 1);
             return result;
@@ -54,6 +64,7 @@ namespace Lumerith.GroupGraph.Editor
 
         public bool OnSelectEntry(SearchTreeEntry entry, SearchWindowContext context)
         {
+            if (_connected != null) { if (entry.userData == null) return false; _selectConnected?.Invoke(entry.userData); return true; }
             if (!(entry.userData is Type type)) return false;
             _select?.Invoke(type);
             return true;
@@ -62,7 +73,7 @@ namespace Lumerith.GroupGraph.Editor
         private static void AppendEntries(List<SearchTreeEntry> result, Category category, int level)
         {
             foreach (var item in category.Items.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Type.FullName, StringComparer.Ordinal))
-                result.Add(new SearchTreeEntry(new GUIContent(item.Name, item.Type.FullName)) { level = level, userData = item.Type });
+                result.Add(new SearchTreeEntry(new GUIContent(item.Name, item.Type.FullName)) { level = level, userData = item.Value });
             foreach (var child in category.Children.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
             {
                 result.Add(new SearchTreeGroupEntry(new GUIContent(child.Key), level));
@@ -73,7 +84,7 @@ namespace Lumerith.GroupGraph.Editor
         private sealed class Category
         {
             public readonly Dictionary<string, Category> Children = new Dictionary<string, Category>(StringComparer.Ordinal);
-            public readonly List<(Type Type, string Name)> Items = new List<(Type, string)>();
+            public readonly List<(Type Type, string Name, object Value)> Items = new List<(Type, string, object)>();
         }
     }
 }

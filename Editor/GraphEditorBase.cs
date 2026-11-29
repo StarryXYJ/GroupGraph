@@ -124,11 +124,13 @@ namespace Lumerith.GroupGraph.Editor
         private sealed class GraphCanvas : GraphView
         {
             private readonly GraphEditorBase _owner;
+            private readonly IEdgeConnectorListener _edgeConnector;
             private GraphDocument _graph;
             private bool _loading;
             public GraphCanvas(GraphEditorBase owner)
             {
                 _owner = owner;
+                _edgeConnector = new EdgeListener(this);
                 Insert(0, new GridBackground());
                 SetupZoom(ContentZoomer.DefaultMinScale, ContentZoomer.DefaultMaxScale);
                 this.AddManipulator(new ContentDragger());
@@ -167,7 +169,7 @@ namespace Lumerith.GroupGraph.Editor
                         foreach (var data in _graph.Nodes)
                         {
                             if (data == null || string.IsNullOrWhiteSpace(data.Id) || nodes.ContainsKey(data.Id)) continue;
-                            var view = new NodeView(data, _owner);
+                            var view = new NodeView(data, _owner, _edgeConnector);
                             nodes.Add(data.Id, view);
                             AddElement(view);
                             if (selectedNodes.Contains(data.Id)) AddToSelection(view);
@@ -184,8 +186,10 @@ namespace Lumerith.GroupGraph.Editor
                 var data = _graph.Nodes.FirstOrDefault(node => node != null && node.Id == id);
                 var view = graphElements.OfType<NodeView>().FirstOrDefault(node => node.Data.Id == id);
                 if (data == null || view == null) { Populate(_graph); return; }
-                var keys = NodeView.GetOutputKeys(data);
-                if (view.Outputs.Keys.SequenceEqual(keys))
+                var inputs = NodeView.GetSlots(data, true);
+                var outputs = NodeView.GetSlots(data, false);
+                if (view.Inputs.Keys.SequenceEqual(inputs.Select(slot => slot.Id)) && view.Outputs.Keys.SequenceEqual(outputs.Select(slot => slot.Id)) &&
+                    view.Inputs.Values.Select(port => port.portName).SequenceEqual(inputs.Select(slot => slot.Name)) && view.Outputs.Values.Select(port => port.portName).SequenceEqual(outputs.Select(slot => slot.Name)))
                 {
                     view.SetData(data);
                     return;
@@ -198,7 +202,7 @@ namespace Lumerith.GroupGraph.Editor
                     var incident = edges.ToList().Where(edge => edge.input?.node == view || edge.output?.node == view).Cast<GraphElement>().ToList();
                     DeleteElements(incident);
                     DeleteElements(new GraphElement[] { view });
-                    var replacement = new NodeView(data, _owner);
+                    var replacement = new NodeView(data, _owner, _edgeConnector);
                     AddElement(replacement);
                     if (selected) AddToSelection(replacement);
                     var nodes = graphElements.OfType<NodeView>().GroupBy(node => node.Data.Id).ToDictionary(group => group.Key, group => group.First());
@@ -210,13 +214,132 @@ namespace Lumerith.GroupGraph.Editor
 
             private void AddEdgeView(GraphEdge edge, Dictionary<string, NodeView> nodes)
             {
-                if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) return;
-                AddElement(output.ConnectTo(to.Input));
+                if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output) || !to.Inputs.TryGetValue(edge.TargetPort, out var input)) return;
+                AddElement(output.ConnectTo(input));
             }
 
             public override List<Port> GetCompatiblePorts(Port startPort, NodeAdapter nodeAdapter)
             {
-                return ports.ToList().Where(port => port.direction != startPort.direction && port.node != startPort.node).ToList();
+                return ports.ToList().Where(port =>
+                {
+                    if (port.direction == startPort.direction || port.node == startPort.node) return false;
+                    var output = startPort.direction == Direction.Output ? startPort : port;
+                    var input = startPort.direction == Direction.Input ? startPort : port;
+                    return output.node is NodeView from && input.node is NodeView to &&
+                           CanConnect(from.Data, (string)output.userData, to.Data, (string)input.userData);
+                }).ToList();
+            }
+
+            private bool CanConnect(NodeData from, string output, NodeData to, string input) =>
+                SlotConnections.CanConnect(from, output, to, input) && _owner.CanConnect(from, output, to);
+
+            private void Connect(NodeData from, string output, NodeData to, string input)
+            {
+                var outputSlot = SlotConnections.Find(from, false, output);
+                var inputSlot = SlotConnections.Find(to, true, input);
+                foreach (var edge in _graph.Edges.Where(edge => edge != null &&
+                    (outputSlot.Exclusive && edge.SourceId == from.Id && edge.Port == output ||
+                     inputSlot.Exclusive && edge.TargetId == to.Id && edge.TargetPort == input)).ToArray())
+                    _graph.RemoveEdge(edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort);
+                _graph.AddEdge(new GraphEdge(from.Id, output, to.Id, input));
+            }
+
+            private sealed class EdgeListener : IEdgeConnectorListener
+            {
+                private readonly GraphCanvas _canvas;
+                public EdgeListener(GraphCanvas canvas) { _canvas = canvas; }
+                public void OnDropOutsidePort(Edge edge, Vector2 position)
+                {
+                    var port = edge.output ?? edge.input;
+                    if (port != null) _canvas.ShowConnectedNodeMenu(port, position + _canvas._owner.position.position);
+                }
+                public void OnDrop(GraphView graphView, Edge edge)
+                {
+                    if (edge.input == null || edge.output == null) return;
+                    var change = new GraphViewChange { edgesToCreate = new List<Edge> { edge } };
+                    if (graphView.graphViewChanged != null) change = graphView.graphViewChanged(change);
+                    if (change.edgesToCreate == null) return;
+                    foreach (var accepted in change.edgesToCreate)
+                    {
+                        graphView.AddElement(accepted);
+                        accepted.input.Connect(accepted);
+                        accepted.output.Connect(accepted);
+                    }
+                    if (change.edgesToCreate.Count != 0) _canvas._owner.Rebuild();
+                }
+            }
+
+            private sealed class GraphPort : Port
+            {
+                public GraphPort(Direction direction, IEdgeConnectorListener listener)
+                    : base(Orientation.Horizontal, direction, Capacity.Multi, typeof(bool))
+                {
+                    m_EdgeConnector = new EdgeConnector<Edge>(listener);
+                    this.AddManipulator(m_EdgeConnector);
+                }
+            }
+
+            private sealed class ConnectionCandidate
+            {
+                public NodeData Node;
+                public string Port;
+                public string Name;
+            }
+
+            private List<ConnectionCandidate> ConnectedCandidates(NodeData origin, string originPort, Direction direction)
+            {
+                var candidates = new List<ConnectionCandidate>();
+                foreach (var type in TypeDiscovery.ConcreteTypes(_owner.NodeBaseType).Where(type => typeof(NodeData).IsAssignableFrom(type)))
+                {
+                    try
+                    {
+                        var node = (NodeData)Activator.CreateInstance(type);
+                        node.Title = type.Name;
+                        foreach (var slot in NodeView.GetSlots(node, direction == Direction.Output))
+                        {
+                            var valid = direction == Direction.Output
+                                ? CanConnect(origin, originPort, node, slot.Id)
+                                : CanConnect(node, slot.Id, origin, originPort);
+                            if (valid) candidates.Add(new ConnectionCandidate { Node = node, Port = slot.Id, Name = slot.Name });
+                        }
+                    }
+                    catch (Exception exception) { Debug.LogWarning($"Could not evaluate node type {type.FullName}: {exception.Message}"); }
+                }
+                return candidates;
+            }
+
+            private void ShowConnectedNodeMenu(Port port, Vector2 screenPosition)
+            {
+                if (_graph == null || _owner.HasMissingNodes() || !(port.node is NodeView view)) return;
+                var originId = view.Data.Id;
+                var direction = port.direction;
+                var candidates = ConnectedCandidates(view.Data, (string)port.userData, direction);
+                var document = _graph;
+                var position = contentViewContainer.WorldToLocal(screenPosition - _owner.position.position);
+                if (_owner._nodeSearch == null)
+                {
+                    _owner._nodeSearch = ScriptableObject.CreateInstance<TypeSearchProvider>();
+                    _owner._nodeSearch.hideFlags = HideFlags.HideAndDontSave;
+                }
+                _owner._nodeSearch.ConfigureConnected(candidates.Select(item => (item.Node.GetType(), item.Name, (object)item)), selected =>
+                {
+                    if (_graph != document || _graph == null || _owner.HasMissingNodes()) return;
+                    var origin = _graph.Nodes.FirstOrDefault(node => node != null && node.Id == originId);
+                    if (origin == null || !(selected is ConnectionCandidate candidate)) return;
+                    var from = direction == Direction.Output ? origin : candidate.Node;
+                    var to = direction == Direction.Output ? candidate.Node : origin;
+                    var output = direction == Direction.Output ? (string)port.userData : candidate.Port;
+                    var input = direction == Direction.Output ? candidate.Port : (string)port.userData;
+                    if (!CanConnect(from, output, to, input)) return;
+                    candidate.Node.Position = position;
+                    _owner.Mutate("Create Connected Node", () =>
+                    {
+                        _graph.AddNode(candidate.Node);
+                        Connect(from, output, to, input);
+                    });
+                    _owner.Rebuild();
+                });
+                SearchWindow.Open(new SearchWindowContext(screenPosition), _owner._nodeSearch);
             }
 
             private void AddNode(Type nodeType, Vector2 position)
@@ -255,9 +378,10 @@ namespace Lumerith.GroupGraph.Editor
                         var from = (NodeView)edge.output.node;
                         var to = (NodeView)edge.input.node;
                         var port = (string)edge.output.userData;
-                        if (!_owner.CanConnect(from.Data, port, to.Data) || _graph.Edges.Any(e => e != null && e.SourceId == from.Data.Id && e.Port == port && e.TargetId == to.Data.Id))
+                        var input = (string)edge.input.userData;
+                        if (!CanConnect(from.Data, port, to.Data, input) || _graph.Edges.Any(e => e != null && e.SourceId == from.Data.Id && e.Port == port && e.TargetId == to.Data.Id && e.TargetPort == input))
                         { change.edgesToCreate.Remove(edge); continue; }
-                        _owner.Mutate("Connect Nodes", () => _graph.AddEdge(new GraphEdge(from.Data.Id, port, to.Data.Id)));
+                        _owner.Mutate("Connect Nodes", () => Connect(from.Data, port, to.Data, input));
                     }
                 }
                 if (change.elementsToRemove != null)
@@ -266,7 +390,7 @@ namespace Lumerith.GroupGraph.Editor
                     _owner.Mutate("Delete Graph Elements", () =>
                     {
                         foreach (var edge in elements.OfType<Edge>())
-                            _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id);
+                            _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id, (string)edge.input.userData);
                         foreach (var node in elements.OfType<NodeView>()) _graph.RemoveNode(node.Data.Id);
                     });
                     if (_owner._nodeInspectors != null)
@@ -283,21 +407,26 @@ namespace Lumerith.GroupGraph.Editor
             private sealed class NodeView : Node
             {
                 public NodeData Data { get; private set; }
-                public Port Input { get; }
+                public Dictionary<string, Port> Inputs { get; } = new Dictionary<string, Port>();
                 public Dictionary<string, Port> Outputs { get; } = new Dictionary<string, Port>();
-                public NodeView(NodeData data, GraphEditorBase owner)
+                public NodeView(NodeData data, GraphEditorBase owner, IEdgeConnectorListener edgeConnector)
                 {
                     SetData(data);
                     SetPosition(new Rect(data.Position, new Vector2(200, 150)));
-                    Input = InstantiatePort(Orientation.Horizontal, Direction.Input, Port.Capacity.Multi, typeof(bool));
-                    Input.portName = "In";
-                    inputContainer.Add(Input);
-                    foreach (var key in GetOutputKeys(data))
+                    foreach (var slot in GetSlots(data, true))
                     {
-                        var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
-                        output.portName = key;
-                        output.userData = key;
-                        Outputs.Add(key, output);
+                        var input = new GraphPort(Direction.Input, edgeConnector);
+                        input.portName = slot.Name;
+                        input.userData = slot.Id;
+                        Inputs.Add(slot.Id, input);
+                        inputContainer.Add(input);
+                    }
+                    foreach (var slot in GetSlots(data, false))
+                    {
+                        var output = new GraphPort(Direction.Output, edgeConnector);
+                        output.portName = slot.Name;
+                        output.userData = slot.Id;
+                        Outputs.Add(slot.Id, output);
                         outputContainer.Add(output);
                     }
                     RefreshExpandedState();
@@ -316,13 +445,14 @@ namespace Lumerith.GroupGraph.Editor
 
                 public void SetData(NodeData data) { Data = data; title = data.Title; }
 
-                public static List<string> GetOutputKeys(NodeData data)
+                public static List<Slot> GetSlots(NodeData data, bool input)
                 {
-                    var result = new List<string>();
+                    var result = new List<Slot>();
+                    var ids = new HashSet<string>();
                     try
                     {
-                        foreach (var key in data.OutputPorts ?? Array.Empty<string>())
-                            if (!string.IsNullOrWhiteSpace(key) && !result.Contains(key)) result.Add(key);
+                        foreach (var slot in (input ? data.InputSlots : data.OutputSlots) ?? Array.Empty<Slot>())
+                            if (slot != null && !string.IsNullOrWhiteSpace(slot.Id) && ids.Add(slot.Id)) result.Add(slot);
                     }
                     catch (Exception) { /* GraphValidation reports the error without losing data. */ }
                     return result;

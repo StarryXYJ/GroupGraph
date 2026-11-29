@@ -71,10 +71,16 @@ namespace Lumerith.GroupGraph.Editor
                 var references = new CopyReferenceMap(map, new Dictionary<string, string>());
                 foreach (var node in clone.Nodes)
                     if (node is ICopyReferenceRemapper remapper) remapper.RemapCopiedReferences(references);
+                var occupiedOutputs = new HashSet<(string, string)>();
+                var occupiedInputs = new HashSet<(string, string)>();
+                var connections = new HashSet<(string, string, string, string)>();
                 foreach (var edge in clone.Edges)
                 {
                     if (edge == null || !lookup.TryGetValue(edge.SourceId, out var source) || !lookup.TryGetValue(edge.TargetId, out var target) ||
-                        source.OutputPorts == null || !source.OutputPorts.Contains(edge.Port) || (canConnect != null && !canConnect(source, edge.Port, target)))
+                        !SlotConnections.CanConnect(source, edge.Port, target, edge.TargetPort) || (canConnect != null && !canConnect(source, edge.Port, target)) ||
+                        !connections.Add((edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort)) ||
+                        SlotConnections.Find(source, false, edge.Port).Exclusive && !occupiedOutputs.Add((edge.SourceId, edge.Port)) ||
+                        SlotConnections.Find(target, true, edge.TargetPort).Exclusive && !occupiedInputs.Add((edge.TargetId, edge.TargetPort)))
                     {
                         Debug.LogWarning("Copied connections are incompatible with the destination graph; paste was cancelled.");
                         return Array.Empty<string>();
@@ -84,7 +90,7 @@ namespace Lumerith.GroupGraph.Editor
                 Undo.IncrementCurrentGroup();
                 Undo.RecordObject(document, "Paste Nodes");
                 foreach (var node in clone.Nodes) { node.Position += offset; document.AddNode(node); }
-                foreach (var edge in clone.Edges) document.AddEdge(new GraphEdge(map[edge.SourceId], edge.Port, map[edge.TargetId]));
+                foreach (var edge in clone.Edges) document.AddEdge(new GraphEdge(map[edge.SourceId], edge.Port, map[edge.TargetId], edge.TargetPort));
                 EditorUtility.SetDirty(document);
                 _pasteCount++;
                 return newIds;

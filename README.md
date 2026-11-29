@@ -6,13 +6,34 @@ Unity 2022.3 editor foundation for independent node graphs and ordered entry lis
 
 MIT, copyright 2026 Lumerith. See [LICENSE](LICENSE). The license applies to this package, not to separate products or the containing development workspace.
 
-Create a graph by deriving a ScriptableObject from `GraphDocument` and serializable node types from a business-specific `NodeData` base. Derive an `EditorWindow` from `GraphEditorBase`, override `NodeBaseType` and `DocumentType`, and annotate the window with `[DocumentEditor(typeof(YourDocument))]`. Double-clicking a matching asset opens its own window. Provide extra output port keys by overriding `NodeData.OutputPorts`; customize connection policy with `CanConnect`.
+Create a graph by deriving a ScriptableObject from `GraphDocument` and serializable node types from a business-specific `NodeData` base. Derive an `EditorWindow` from `GraphEditorBase`, override `NodeBaseType` and `DocumentType`, and annotate the window with `[DocumentEditor(typeof(YourDocument))]`. Double-clicking a matching asset opens its own window. Override `InputSlots` and `OutputSlots` to define ports, and optionally use the editor's `CanConnect` for additional graph-wide rules.
+
+### Slot design
+
+Nodes expose input and output `Slot` definitions at runtime. A definition has a stable ID, display name, exclusive capacity and an optional connection predicate; subclasses can override `Slot.CanConnect`. Fixed definitions can be static and shared, while dynamic definitions can be derived from node parameters. Both slot rules and the optional graph editor policy must accept a connection. The graph stores only node IDs and both slot IDs, never slot definitions or delegates. An exclusive slot replaces its existing connection when a new connection succeeds. Missing dynamic slots are reported without removing saved edges. Old edges without an input ID resolve to the default `in` input; the old `OutputPorts` override remains supported. Slot IDs must stay stable across reorder and rename. Search offers each compatible node and slot pair separately.
+
+```csharp
+[Serializable]
+public sealed class ExampleNode : NodeData
+{
+    public bool AcceptInput = true;
+    private static readonly Slot[] Inputs = {
+        new Slot("input", "Input", exclusive: true,
+            canConnect: (owner, other, otherSlot) => ((ExampleNode)owner).AcceptInput)
+    };
+    private static readonly Slot[] Outputs = { new Slot("next", "Next") };
+    public override IEnumerable<Slot> InputSlots => Inputs;
+    public override IEnumerable<Slot> OutputSlots => Outputs;
+}
+```
+
+For shared static definitions the predicate receives the owning node as an argument; it must not capture a particular node instance. Both endpoints' predicates run on connection. Predicates used for search must be safe to call with default-constructed nodes that are not yet in a document.
 
 Import the **Independent Editors** sample through Package Manager for two unrelated concrete document types and windows. Create their assets using `Assets > Create > Lumerith > Group Graph Sample`, then double-click either asset. Right-click the graph canvas and choose `Create Node`, or press Space. The graph and the list do not reference each other. Reopening an asset focuses its existing window; different assets have independent windows.
 
 For an independent linear list, derive from `GroupDocument`, define a business-specific `EntryData` family, and derive a window from `GroupEditorBase` with `EntryBaseType` and `DocumentType`. Annotate that window with `[DocumentEditor(typeof(YourGroupDocument))]`. `DocumentEditorOpening.Open` is also available for explicit opening. Drawers can be customized by overriding `DrawNode` or `DrawEntry`.
 
-The group editor shows a draggable entry list on the left and the selected entry's fields on the right; drag the divider to resize the panes. The list's `+` button appends; Space opens the same searchable picker and inserts after the selected entry (or appends if none is selected). The graph editor's inspector divider is also resizable. Use `[EntryMenu("Display name", "Category/Subcategory")]` to optionally name and categorize entry types. The default entry inspector displays visible serialized fields directly with Unity's standard field attributes and drawers. For entry-specific controls, derive from `EntryInspector`, add `[EntryInspector(typeof(YourEntry))]`, and override `OnInspectorGUI`; its optional `OnDoubleClick` can open a custom editor window. A group window can instead override `OnEntryOpened` for a group-wide fallback.
+The group editor shows a draggable entry list on the left and the selected entry's fields on the right; drag the divider to resize the panes. The list's `+` button appends; Space opens the same searchable picker and inserts after the selected entry (or appends if none is selected). Right-click an entry to insert before or after it, rename, copy, paste or delete. Each entry has an editable name shown above its fields. Existing entries without a saved name display a default without changing the asset. The graph editor's inspector divider is also resizable. Use `[EntryMenu("Display name", "Category/Subcategory")]` to optionally name and categorize entry types. The default entry inspector displays visible serialized fields directly with Unity's standard field attributes and drawers. For entry-specific controls, derive from `EntryInspector`, add `[EntryInspector(typeof(YourEntry))]`, and override `OnInspectorGUI`; its optional `OnDoubleClick` can open a custom editor window. A group window can instead override `OnEntryOpened` for a group-wide fallback.
 
 Use Ctrl+C / Ctrl+V (Command on macOS) in the graph to duplicate selected nodes and their internal edges. In the group window, copy the selected entry and paste after the current selection. Compatible windows can share clipboard contents in the same Unity Editor session; copies get new IDs and support Undo. The system clipboard contains only a session token, so copies do not survive an assembly reload or work across Editor instances. Graph edges are remapped automatically. For custom fields, implement `ICopyReferenceRemapper` and use `CopyReferenceMap` to rewrite only declared node or entry IDs; references outside the copied selection have no mapping and remain the consumer's responsibility. A remapping exception cancels paste before modifying the destination document.
 
@@ -20,9 +41,9 @@ The default node inspector draws visible serialized fields directly with Unity `
 
 Custom inspectors are instantiated per window and per node/entry identity. The instance remains available while that identity and type remain in the current document; `OnClose` runs when the item is removed or changes type, the document changes, the window closes, or the Editor reloads. Do not assume an inspector instance survives removal followed by Undo. Cleanup callbacks should release only resources owned by that inspector; exceptions are logged and do not prevent other inspectors from closing.
 
-The Editor discovers concrete serializable types with public parameterless constructors via Unity `TypeCache`, filtered by the supplied family. Right-click and Space use the same searchable node picker. Nodes appear at the root by default; an optional `[NodeMenu("Display name", "Category/Subcategory")]` attribute supplies a name and categories. Node outputs and connections are editor data: no group node, entry runner, graph execution policy, profiler integration, or dialog behavior is built in. Editor classes are isolated from runtime data.
+The Editor discovers concrete serializable types with public parameterless constructors via Unity `TypeCache`, filtered by the supplied family. Right-click and Space use the same searchable node picker. Dragging a port to empty canvas opens a picker filtered by connection rules; selecting a node and port creates and connects the node in one Undo operation. Filtering evaluates default-constructed node instances; connection rules should therefore handle nodes that have not yet been added to a document. Nodes appear at the root by default; an optional `[NodeMenu("Display name", "Category/Subcategory")]` attribute supplies a name and categories. Node outputs and connections are authoring data: no group node, entry runner, graph execution policy, profiler integration, or dialog behavior is built in. Editor classes are isolated from runtime data.
 
-`GraphValidation.Validate` reports missing or duplicate node identities, invalid output ports and invalid edges without rewriting the document. The graph window displays these diagnostics; business-specific connection policies remain the consumer's responsibility.
+`GraphValidation.Validate` reports missing or duplicate node identities, invalid input or output ports and invalid edges without rewriting the document. The graph window displays these diagnostics; business-specific connection policies remain the consumer's responsibility.
 
 ### Type changes and missing data
 

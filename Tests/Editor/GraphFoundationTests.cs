@@ -21,6 +21,20 @@ namespace Lumerith.GroupGraph.Tests
         public bool Extra;
         public override System.Collections.Generic.IEnumerable<string> OutputPorts => Extra ? new[] { "next", "extra" } : new[] { "next" };
     }
+    [Serializable] public sealed class MultipleOutputNode : TestNodeBase
+    {
+        public override System.Collections.Generic.IEnumerable<string> OutputPorts => new[] { "first", "allowed" };
+    }
+    [Serializable] public sealed class SlotTestNode : TestNodeBase
+    {
+        public bool Block;
+        public bool Extra = true;
+        private static readonly Slot First = new Slot("first", "First", true, (owner, other, slot) => !((SlotTestNode)owner).Block);
+        private static readonly Slot Second = new Slot("second", "Second");
+        private static readonly Slot Output = new Slot("out", "Output");
+        public override System.Collections.Generic.IEnumerable<Slot> InputSlots => Extra ? new[] { First, Second } : new[] { First };
+        public override System.Collections.Generic.IEnumerable<Slot> OutputSlots => new[] { Output };
+    }
     [Serializable] public sealed class CustomInspectorNode : TestNodeBase { [Header("Settings")] public int Amount = 2; }
     [Serializable] public sealed class StatefulNode : TestNodeBase { }
     [NodeInspector(typeof(StatefulNode))]
@@ -76,6 +90,14 @@ namespace Lumerith.GroupGraph.Tests
         protected override Type EntryBaseType => typeof(TestEntryBase);
         protected override Type DocumentType => typeof(TestGroup);
     }
+    public sealed class FilteredGraphWindow : GraphEditorBase
+    {
+        protected override Type NodeBaseType => typeof(TestNodeBase);
+        protected override Type DocumentType => typeof(TestGraph);
+        protected override bool CanConnect(NodeData source, string port, NodeData target) =>
+            source is TestNode && target is CategorizedTestNode && port == "next" ||
+            source is MultipleOutputNode && target is TestNode && port == "allowed";
+    }
 
     public sealed class GraphFoundationTests
     {
@@ -94,6 +116,243 @@ namespace Lumerith.GroupGraph.Tests
         {
             AssetDatabase.DeleteAsset(_graphPath);
             AssetDatabase.DeleteAsset(_groupPath);
+        }
+
+        [Test]
+        public void DragSearchFiltersBothDirectionsAndCreatesAnUndoableConnection()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            FilteredGraphWindow window = null;
+            try
+            {
+                var origin = new TestNode();
+                graph.AddNode(origin);
+                window = (FilteredGraphWindow)DocumentEditorOpening.Open(graph, typeof(FilteredGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var view = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Single();
+                var show = canvas.GetType().GetMethod("ShowConnectedNodeMenu", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var field = typeof(GraphEditorBase).GetField("_nodeSearch", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var context = new UnityEditor.Experimental.GraphView.SearchWindowContext(Vector2.zero);
+                show.Invoke(canvas, new object[] { view.outputContainer.Q<UnityEditor.Experimental.GraphView.Port>(), Vector2.zero });
+                var search = (UnityEditor.Experimental.GraphView.ISearchWindowProvider)field.GetValue(window);
+                var choices = search.CreateSearchTree(context).Where(item => item.userData != null).ToArray();
+                CollectionAssert.AreEquivalent(new[] { typeof(CategorizedTestNode) }, choices.Select(item => CandidateType(item.userData)));
+                search.OnSelectEntry(choices.Single(), context);
+                Assert.AreEqual(2, graph.Nodes.Count);
+                Assert.AreEqual(origin.Id, graph.Edges.Single().SourceId);
+                Assert.AreEqual(graph.Nodes[1].Id, graph.Edges.Single().TargetId);
+                Undo.FlushUndoRecordObjects();
+                Undo.PerformUndo();
+                Assert.AreEqual(1, graph.Nodes.Count);
+                Assert.IsEmpty(graph.Edges);
+
+                // A candidate's actual output keys determine input-side compatibility.
+                var testInput = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Single().inputContainer.Q<UnityEditor.Experimental.GraphView.Port>();
+                show.Invoke(canvas, new object[] { testInput, Vector2.zero });
+                search = (UnityEditor.Experimental.GraphView.ISearchWindowProvider)field.GetValue(window);
+                choices = search.CreateSearchTree(context).Where(item => item.userData != null).ToArray();
+                CollectionAssert.AreEquivalent(new[] { typeof(MultipleOutputNode) }, choices.Select(item => CandidateType(item.userData)));
+                search.OnSelectEntry(choices.Single(), context);
+                Assert.AreEqual("allowed", graph.Edges.Single().Port);
+                Assert.AreEqual(origin.Id, graph.Edges.Single().TargetId);
+                Assert.IsInstanceOf<MultipleOutputNode>(graph.Nodes.Single(node => node.Id == graph.Edges.Single().SourceId));
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        private static Type CandidateType(object candidate) => ((NodeData)candidate.GetType().GetField("Node").GetValue(candidate)).GetType();
+
+        [Test]
+        public void NormalPortDropHonorsConnectionPolicyAndRejectsDuplicates()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            FilteredGraphWindow window = null;
+            try
+            {
+                graph.AddNode(new TestNode { Title = "Source" });
+                graph.AddNode(new CategorizedTestNode { Title = "Allowed" });
+                graph.AddNode(new TestNode { Title = "Rejected" });
+                window = (FilteredGraphWindow)DocumentEditorOpening.Open(graph, typeof(FilteredGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var views = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().ToDictionary(node => node.title);
+                var output = views["Source"].outputContainer.Q<UnityEditor.Experimental.GraphView.Port>();
+                var allowed = views["Allowed"].inputContainer.Q<UnityEditor.Experimental.GraphView.Port>();
+                var rejected = views["Rejected"].inputContainer.Q<UnityEditor.Experimental.GraphView.Port>();
+                var compatible = canvas.GetCompatiblePorts(output, null);
+                Assert.Contains(allowed, compatible);
+                Assert.IsFalse(compatible.Contains(rejected));
+                var listener = (UnityEditor.Experimental.GraphView.IEdgeConnectorListener)canvas.GetType().GetField("_edgeConnector", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(canvas);
+                listener.OnDrop(canvas, new UnityEditor.Experimental.GraphView.Edge { output = output, input = allowed });
+                listener.OnDrop(canvas, new UnityEditor.Experimental.GraphView.Edge { output = output, input = allowed });
+                listener.OnDrop(canvas, new UnityEditor.Experimental.GraphView.Edge { output = output, input = rejected });
+                Assert.AreEqual(1, graph.Edges.Count);
+                Assert.AreEqual(1, canvas.edges.Count());
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void DragSearchShowsEachCompatibleInputAndConnectsTheSelectedOne()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            TestGraphWindow window = null;
+            try
+            {
+                var source = new TestNode(); graph.AddNode(source);
+                window = (TestGraphWindow)DocumentEditorOpening.Open(graph, typeof(TestGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var view = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Single();
+                var show = canvas.GetType().GetMethod("ShowConnectedNodeMenu", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                show.Invoke(canvas, new object[] { view.outputContainer.Q<UnityEditor.Experimental.GraphView.Port>(), Vector2.zero });
+                var field = typeof(GraphEditorBase).GetField("_nodeSearch", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var search = (UnityEditor.Experimental.GraphView.ISearchWindowProvider)field.GetValue(window);
+                var context = new UnityEditor.Experimental.GraphView.SearchWindowContext(Vector2.zero);
+                var choices = search.CreateSearchTree(context).Where(item => item.userData != null && CandidateType(item.userData) == typeof(SlotTestNode)).ToArray();
+                Assert.AreEqual(2, choices.Length);
+                search.OnSelectEntry(choices.Single(choice => choice.content.text.EndsWith("Second")), context);
+                Assert.AreEqual("second", graph.Edges.Single().TargetPort);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void SlotsEnforceBothRulesReplaceExclusiveEdgesAndPreserveMissingConnections()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            TestGraphWindow window = null;
+            try
+            {
+                var first = new SlotTestNode { Title = "First" };
+                var second = new SlotTestNode { Title = "Second" };
+                var target = new SlotTestNode { Title = "Target" };
+                graph.AddNode(first); graph.AddNode(second); graph.AddNode(target);
+                Assert.IsTrue(SlotConnections.CanConnect(first, "out", target, "first"));
+                target.Block = true;
+                Assert.IsFalse(SlotConnections.CanConnect(first, "out", target, "first"));
+                Assert.IsTrue(SlotConnections.CanConnect(first, "out", target, "second"));
+                target.Block = false;
+                window = (TestGraphWindow)DocumentEditorOpening.Open(graph, typeof(TestGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var listener = (UnityEditor.Experimental.GraphView.IEdgeConnectorListener)canvas.GetType().GetField("_edgeConnector", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(canvas);
+                Action<string, string> connect = (source, input) =>
+                {
+                    var views = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().ToDictionary(node => node.title);
+                    var output = views[source].outputContainer.Query<UnityEditor.Experimental.GraphView.Port>().ToList().Single(port => (string)port.userData == "out");
+                    var destination = views["Target"].inputContainer.Query<UnityEditor.Experimental.GraphView.Port>().ToList().Single(port => (string)port.userData == input);
+                    listener.OnDrop(canvas, new UnityEditor.Experimental.GraphView.Edge { output = output, input = destination });
+                };
+                connect("First", "first");
+                Undo.FlushUndoRecordObjects();
+                Undo.IncrementCurrentGroup();
+                connect("Second", "first");
+                Assert.AreEqual(1, graph.Edges.Count);
+                Assert.AreEqual(second.Id, graph.Edges[0].SourceId);
+                Assert.AreEqual("first", graph.Edges[0].TargetPort);
+                Undo.FlushUndoRecordObjects();
+                Undo.PerformUndo();
+                Assert.AreEqual(first.Id, graph.Edges.Single().SourceId);
+                connect("Second", "second");
+                ((SlotTestNode)graph.Nodes.Single(node => node.Title == "Target")).Extra = false;
+                CollectionAssert.Contains(GraphValidation.Validate(graph).Select(issue => issue.Code), "edge.input.invalid");
+                Assert.AreEqual(2, graph.Edges.Count);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void CopyGraphPreservesInputSlotAndRejectsInvalidSlotRules()
+        {
+            var source = ScriptableObject.CreateInstance<TestGraph>();
+            var destination = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var a = new SlotTestNode(); var b = new SlotTestNode();
+                source.AddNode(a); source.AddNode(b);
+                source.AddEdge(new GraphEdge(a.Id, "out", b.Id, "second"));
+                var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+                var token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { a.Id, b.Id } });
+                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null });
+                Assert.AreEqual("second", destination.Edges.Single().TargetPort);
+                Assert.AreNotEqual(a.Id, destination.Edges.Single().SourceId);
+                b.Extra = false;
+                token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { a.Id, b.Id } });
+                UnityEngine.TestTools.LogAssert.Expect(LogType.Warning, "Copied connections are incompatible with the destination graph; paste was cancelled.");
+                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null });
+                Assert.AreEqual(2, destination.Nodes.Count);
+                Assert.AreEqual(1, destination.Edges.Count);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(source); UnityEngine.Object.DestroyImmediate(destination); }
+        }
+
+        [Test]
+        public void LegacyEdgesResolveDefaultInputWithoutChangingStoredData()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var source = new TestNode(); var target = new TestNode();
+                graph.AddNode(source); graph.AddNode(target);
+                graph.AddEdge(new GraphEdge(source.Id, "next", target.Id));
+                var serialized = new SerializedObject(graph);
+                serialized.FindProperty("_edges").GetArrayElementAtIndex(0).FindPropertyRelative("_targetPort").stringValue = "";
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                Assert.AreEqual(NodeData.DefaultInputId, graph.Edges[0].TargetPort);
+                Assert.IsEmpty(GraphValidation.Validate(graph));
+                Assert.AreEqual("", new SerializedObject(graph).FindProperty("_edges").GetArrayElementAtIndex(0).FindPropertyRelative("_targetPort").stringValue);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void GroupSpaceOpensPickerAndInsertsAfterSelection()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            TestGroupWindow window = null;
+            try
+            {
+                group.AddEntry(new TestEntry());
+                group.AddEntry(new TestEntry());
+                window = (TestGroupWindow)DocumentEditorOpening.Open(group, typeof(TestGroupWindow));
+                window.SendEvent(new Event { type = EventType.Layout });
+                var listField = typeof(GroupEditorBase).GetField("_list", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var list = (UnityEditorInternal.ReorderableList)listField.GetValue(window);
+                list.index = 0;
+                list.onSelectCallback(list);
+                window.SendEvent(new Event { type = EventType.Layout });
+                window.SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.Space });
+                var field = typeof(GroupEditorBase).GetField("_entrySearch", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var search = (UnityEditor.Experimental.GraphView.ISearchWindowProvider)field.GetValue(window);
+                Assert.NotNull(search);
+                var context = new UnityEditor.Experimental.GraphView.SearchWindowContext(Vector2.zero);
+                var choice = search.CreateSearchTree(context).Single(item => Equals(item.userData, typeof(CategorizedTestEntry)));
+                search.OnSelectEntry(choice, context);
+                Assert.IsInstanceOf<CategorizedTestEntry>(group.Entries[1]);
+                Assert.AreEqual("Labeled Entry", group.Entries[1].Name);
+                Assert.AreEqual(3, group.Entries.Count);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
+        public void EntryNamesPersistThroughCopyAndUndoAndOldEntriesHaveDefaults()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var entry = new TestEntry();
+                Assert.IsNotEmpty(entry.Name);
+                entry.Name = "Opening scene";
+                group.AddEntry(entry);
+                var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+                var token = (string)clipboard.GetMethod("CopyEntry").Invoke(null, new object[] { entry });
+                var id = (string)clipboard.GetMethod("PasteEntry").Invoke(null, new object[] { token, group, typeof(TestEntryBase), 1 });
+                Assert.AreEqual("Opening scene", group.Entries.Single(item => item.Id == id).Name);
+                Undo.FlushUndoRecordObjects();
+                Undo.PerformUndo();
+                Assert.AreEqual(1, group.Entries.Count);
+                Assert.AreEqual("Opening scene", group.Entries[0].Name);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
         }
 
         [Test]
