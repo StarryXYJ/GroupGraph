@@ -283,6 +283,31 @@ namespace Lumerith.GroupGraph.Tests
         }
 
         [Test]
+        public void SerializedListReorderPreservesEntryDataAndSupportsUndoRedo()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry { Text = "first" };
+                var second = new TestEntry { Text = "second" };
+                group.AddEntry(first);
+                group.AddEntry(second);
+                var serialized = new SerializedObject(group);
+                serialized.Update();
+                serialized.FindProperty("_entries").MoveArrayElement(0, 1);
+                serialized.ApplyModifiedProperties();
+                Undo.FlushUndoRecordObjects();
+                Assert.AreEqual(second.Id, group.Entries[0].Id);
+                Assert.AreEqual("first", ((TestEntry)group.Entries[1]).Text);
+                Undo.PerformUndo();
+                Assert.AreEqual(first.Id, group.Entries[0].Id);
+                Undo.PerformRedo();
+                Assert.AreEqual(second.Id, group.Entries[0].Id);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
         public void GraphClipboardCopiesSnapshotAndInternalEdgesWithNewIdentities()
         {
             var source = ScriptableObject.CreateInstance<TestGraph>();
@@ -546,6 +571,8 @@ namespace Lumerith.GroupGraph.Tests
             Assert.IsTrue(SerializationUtility.HasManagedReferencesWithMissingTypes(loadedGroup));
             var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
             Assert.IsNull(clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { loadedGraph, new[] { loadedGraph.Nodes[0].Id } }));
+            var entryToken = (string)clipboard.GetMethod("CopyEntry").Invoke(null, new object[] { new TestEntry() });
+            Assert.IsNull(clipboard.GetMethod("PasteEntry").Invoke(null, new object[] { entryToken, loadedGroup, typeof(TestEntryBase), 1 }));
             var graphWindow = DocumentEditorOpening.Open(loadedGraph, typeof(TestGraphWindow));
             var groupWindow = DocumentEditorOpening.Open(loadedGroup, typeof(TestGroupWindow));
             try
@@ -558,6 +585,16 @@ namespace Lumerith.GroupGraph.Tests
                 StringAssert.Contains("Value: 456", File.ReadAllText(_groupPath));
             }
             finally { graphWindow.Close(); groupWindow.Close(); }
+            File.WriteAllText(_graphPath, File.ReadAllText(_graphPath).Replace("class: UnknownPayload", "class: TestPayload"));
+            File.WriteAllText(_groupPath, File.ReadAllText(_groupPath).Replace("class: UnknownPayload", "class: TestPayload"));
+            AssetDatabase.ImportAsset(_graphPath, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(_groupPath, ImportAssetOptions.ForceUpdate);
+            loadedGraph = AssetDatabase.LoadAssetAtPath<TestGraph>(_graphPath);
+            loadedGroup = AssetDatabase.LoadAssetAtPath<TestGroup>(_groupPath);
+            Assert.IsFalse(SerializationUtility.HasManagedReferencesWithMissingTypes(loadedGraph));
+            Assert.IsFalse(SerializationUtility.HasManagedReferencesWithMissingTypes(loadedGroup));
+            Assert.AreEqual(123, ((TestNode)loadedGraph.Nodes[0]).Payload.Value);
+            Assert.AreEqual(456, ((TestEntry)loadedGroup.Entries[0]).Payload.Value);
         }
 
         [Test]
