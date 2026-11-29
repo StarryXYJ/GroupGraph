@@ -66,6 +66,7 @@ namespace Lumerith.GroupGraph
         public int Version => _version;
         public IReadOnlyList<EntryData> Entries => _entries;
         public void AddEntry(EntryData entry) { if (entry == null) throw new ArgumentNullException(nameof(entry)); _entries.Add(entry); }
+        public void InsertEntry(int index, EntryData entry) { if (entry == null) throw new ArgumentNullException(nameof(entry)); _entries.Insert(index, entry); }
         public void RemoveEntryAt(int index) => _entries.RemoveAt(index);
         public void MoveEntry(int from, int to)
         {

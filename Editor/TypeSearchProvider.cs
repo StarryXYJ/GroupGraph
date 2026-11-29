@@ -7,33 +7,45 @@ using UnityEngine;
 
 namespace Lumerith.GroupGraph.Editor
 {
-    internal sealed class NodeSearchProvider : ScriptableObject, ISearchWindowProvider
+    internal sealed class TypeSearchProvider : ScriptableObject, ISearchWindowProvider
     {
         private Type[] _types = Array.Empty<Type>();
         private Action<Type> _select;
+        private bool _entries;
 
         public void Configure(IEnumerable<Type> types, Action<Type> select)
         {
             _types = types.ToArray();
             _select = select;
+            _entries = false;
+        }
+
+        public void ConfigureEntries(IEnumerable<Type> types, Action<Type> select)
+        {
+            _types = types.ToArray();
+            _select = select;
+            _entries = true;
         }
 
         public List<SearchTreeEntry> CreateSearchTree(SearchWindowContext context)
         {
-            var result = new List<SearchTreeEntry> { new SearchTreeGroupEntry(new GUIContent("Create Node"), 0) };
+            var result = new List<SearchTreeEntry> { new SearchTreeGroupEntry(new GUIContent(_entries ? "Add Entry" : "Create Node"), 0) };
             var root = new Category();
             foreach (var type in _types)
             {
                 var metadata = (NodeMenuAttribute)Attribute.GetCustomAttribute(type, typeof(NodeMenuAttribute));
+                var entryMetadata = (EntryMenuAttribute)Attribute.GetCustomAttribute(type, typeof(EntryMenuAttribute));
+                var itemCategory = _entries ? entryMetadata?.Category : metadata?.Category;
+                var itemName = _entries ? entryMetadata?.Name : metadata?.Name;
                 var category = root;
-                foreach (var part in (metadata?.Category ?? "").Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
+                foreach (var part in (itemCategory ?? "").Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     var name = part.Trim();
                     if (name.Length == 0) continue;
                     if (!category.Children.TryGetValue(name, out var child)) category.Children.Add(name, child = new Category());
                     category = child;
                 }
-                var displayName = string.IsNullOrWhiteSpace(metadata?.Name) ? ObjectNames.NicifyVariableName(type.Name) : metadata.Name;
+                var displayName = string.IsNullOrWhiteSpace(itemName) ? ObjectNames.NicifyVariableName(type.Name) : itemName;
                 category.Items.Add((type, displayName));
             }
             AppendEntries(result, root, 1);

@@ -13,7 +13,7 @@ namespace Lumerith.GroupGraph.Editor
     {
         [SerializeField] private GraphDocument _document;
         private GraphCanvas _canvas;
-        private NodeSearchProvider _nodeSearch;
+        private TypeSearchProvider _nodeSearch;
         private string _selectedId;
         protected abstract Type NodeBaseType { get; }
         protected virtual Type DocumentType => typeof(GraphDocument);
@@ -54,10 +54,10 @@ namespace Lumerith.GroupGraph.Editor
                 else if (_document != null && HasUnresolvedEdges()) EditorGUILayout.HelpBox("Some edges reference missing nodes or ports. They remain saved but cannot be displayed.", MessageType.Warning);
             });
             rootVisualElement.Add(toolbar);
-            var split = new VisualElement { style = { flexDirection = FlexDirection.Row, flexGrow = 1 } };
-            _canvas = new GraphCanvas(this) { style = { flexGrow = 1 } };
+            var split = new TwoPaneSplitView(1, 270, TwoPaneSplitViewOrientation.Horizontal) { style = { flexGrow = 1 } };
+            _canvas = new GraphCanvas(this) { style = { flexGrow = 1, minWidth = 160 } };
             split.Add(_canvas);
-            var inspector = new IMGUIContainer(DrawInspector) { style = { width = 270 } };
+            var inspector = new IMGUIContainer(DrawInspector) { style = { minWidth = 160 } };
             split.Add(inspector);
             rootVisualElement.Add(split);
             Rebuild();
@@ -113,6 +113,21 @@ namespace Lumerith.GroupGraph.Editor
                 this.AddManipulator(new RectangleSelector());
                 graphViewChanged = Changed;
                 nodeCreationRequest = request => ShowNodeMenu(request.screenMousePosition);
+                serializeGraphElements = elements => _graph == null || _owner.HasMissingNodes()
+                    ? null : DocumentClipboard.CopyGraph(_graph, elements.OfType<NodeView>().Select(node => node.Data.Id));
+                canPasteSerializedData = data => _graph != null && !_owner.HasMissingNodes() && DocumentClipboard.CanPasteGraph(data, _owner.NodeBaseType);
+                unserializeAndPaste = (operation, data) =>
+                {
+                    if (_graph == null || _owner.HasMissingNodes()) return;
+                    var pasted = DocumentClipboard.PasteGraph(data, _graph, _owner.NodeBaseType, _owner.CanConnect);
+                    if (pasted.Count == 0) return;
+                    _owner.Rebuild();
+                    ClearSelection();
+                    var ids = new HashSet<string>(pasted);
+                    foreach (var node in graphElements.OfType<NodeView>()) if (ids.Contains(node.Data.Id)) AddToSelection(node);
+                    _owner._selectedId = pasted[pasted.Count - 1];
+                    _owner.Repaint();
+                };
             }
 
             public void Populate(GraphDocument graph)
@@ -161,7 +176,7 @@ namespace Lumerith.GroupGraph.Editor
                 var document = _graph;
                 if (_owner._nodeSearch == null)
                 {
-                    _owner._nodeSearch = ScriptableObject.CreateInstance<NodeSearchProvider>();
+                    _owner._nodeSearch = ScriptableObject.CreateInstance<TypeSearchProvider>();
                     _owner._nodeSearch.hideFlags = HideFlags.HideAndDontSave;
                 }
                 _owner._nodeSearch.Configure(

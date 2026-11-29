@@ -1,13 +1,15 @@
 using System;
+using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.UIElements;
 using Lumerith.GroupGraph.Editor;
 
 namespace Lumerith.GroupGraph.Tests
 {
     [Serializable] public abstract class TestNodeBase : NodeData { }
-    [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; }
+    [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; }
     [Serializable] public sealed class CustomInspectorNode : TestNodeBase { [Header("Settings")] public int Amount = 2; }
     [NodeInspector(typeof(CustomInspectorNode))]
     public sealed class CustomInspectorNodeEditor : NodeInspector { }
@@ -16,6 +18,9 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public sealed class OtherNode : OtherNodeBase { }
     [Serializable] public abstract class TestEntryBase : EntryData { }
     [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; }
+    [Serializable, EntryMenu("Labeled Entry", "Tools/Testing")] public sealed class CategorizedTestEntry : TestEntryBase { [Header("Settings")] public int Amount; }
+    [EntryInspector(typeof(CategorizedTestEntry))]
+    public sealed class CategorizedTestEntryInspector : EntryInspector { }
     public sealed class TestGraphWindow : GraphEditorBase
     {
         protected override Type NodeBaseType => typeof(TestNodeBase);
@@ -57,7 +62,7 @@ namespace Lumerith.GroupGraph.Tests
         [Test]
         public void NodeSearchUsesOptionalCategoriesAndSelectsTheConcreteType()
         {
-            var providerType = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.NodeSearchProvider");
+            var providerType = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.TypeSearchProvider");
             var provider = ScriptableObject.CreateInstance(providerType);
             try
             {
@@ -109,6 +114,217 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.IsInstanceOf<CustomInspectorNodeEditor>(inspector);
             }
             finally { UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void EntrySearchUsesItsOwnCategoriesAndCustomInspector()
+        {
+            var providerType = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.TypeSearchProvider");
+            var provider = ScriptableObject.CreateInstance(providerType);
+            try
+            {
+                Type selected = null;
+                providerType.GetMethod("ConfigureEntries").Invoke(provider, new object[] { new[] { typeof(TestEntry), typeof(CategorizedTestEntry) }, (Action<Type>)(type => selected = type) });
+                var search = (UnityEditor.Experimental.GraphView.ISearchWindowProvider)provider;
+                var context = new UnityEditor.Experimental.GraphView.SearchWindowContext(Vector2.zero);
+                var tree = search.CreateSearchTree(context);
+                Assert.AreEqual("Add Entry", tree[0].content.text);
+                var plain = tree.Find(entry => Equals(entry.userData, typeof(TestEntry)));
+                var categorized = tree.Find(entry => Equals(entry.userData, typeof(CategorizedTestEntry)));
+                Assert.AreEqual(1, plain.level);
+                Assert.AreEqual(3, categorized.level);
+                Assert.AreEqual("Labeled Entry", categorized.content.text);
+                Assert.IsTrue(search.OnSelectEntry(categorized, context));
+                Assert.AreEqual(typeof(CategorizedTestEntry), selected);
+                var registry = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.EntryInspectorRegistry");
+                Assert.IsInstanceOf<CategorizedTestEntryInspector>(registry.GetMethod("Find").Invoke(null, new object[] { typeof(CategorizedTestEntry) }));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(provider); }
+        }
+
+        [Test]
+        public void InsertAndReorderKeepEntryIdentityAndUndo()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry();
+                var second = new TestEntry();
+                var inserted = new TestEntry();
+                group.AddEntry(first);
+                group.AddEntry(second);
+                Undo.RecordObject(group, "Insert Entry");
+                group.InsertEntry(1, inserted);
+                Undo.FlushUndoRecordObjects();
+                CollectionAssert.AreEqual(new[] { first.Id, inserted.Id, second.Id }, new[] { group.Entries[0].Id, group.Entries[1].Id, group.Entries[2].Id });
+                Undo.PerformUndo();
+                Assert.AreEqual(2, group.Entries.Count);
+                Undo.PerformRedo();
+                Assert.AreEqual(inserted.Id, group.Entries[1].Id);
+                group.MoveEntry(1, 0);
+                Assert.AreEqual(inserted.Id, group.Entries[0].Id);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
+        public void GraphClipboardCopiesSnapshotAndInternalEdgesWithNewIdentities()
+        {
+            var source = ScriptableObject.CreateInstance<TestGraph>();
+            var target = ScriptableObject.CreateInstance<TestGraph>();
+            var asset = new Texture2D(1, 1);
+            try
+            {
+                var first = new TestNode { Value = 12, Reference = asset };
+                var second = new TestNode { Value = 17 };
+                var outside = new TestNode();
+                source.AddNode(first);
+                source.AddNode(second);
+                source.AddNode(outside);
+                source.AddEdge(new GraphEdge(first.Id, "next", second.Id));
+                source.AddEdge(new GraphEdge(second.Id, "next", outside.Id));
+                var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+                var token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { first.Id, second.Id } });
+                first.Value = 999;
+                var paste = clipboard.GetMethod("PasteGraph");
+                var pastedIds = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                Assert.AreEqual(2, target.Nodes.Count);
+                Assert.AreEqual(1, target.Edges.Count);
+                Assert.AreNotEqual(first.Id, pastedIds[0]);
+                Assert.AreNotEqual(second.Id, pastedIds[1]);
+                Assert.AreEqual(12, ((TestNode)target.Nodes[0]).Value);
+                Assert.AreSame(asset, ((TestNode)target.Nodes[0]).Reference);
+                Assert.AreEqual(pastedIds[0], target.Edges[0].SourceId);
+                Assert.AreEqual(pastedIds[1], target.Edges[0].TargetId);
+                var again = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                Assert.AreNotEqual(pastedIds[0], again[0]);
+                Assert.AreNotEqual(target.Nodes[0].Position, target.Nodes[2].Position);
+                Undo.FlushUndoRecordObjects();
+                Undo.PerformUndo();
+                Assert.AreEqual(2, target.Nodes.Count);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(source);
+                UnityEngine.Object.DestroyImmediate(target);
+                UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
+        public void GraphCanvasConnectsCopyPasteCallbacks()
+        {
+            var document = ScriptableObject.CreateInstance<TestGraph>();
+            EditorWindow window = null;
+            try
+            {
+                var first = new TestNode();
+                var second = new TestNode();
+                document.AddNode(first);
+                document.AddNode(second);
+                document.AddEdge(new GraphEdge(first.Id, "next", second.Id));
+                window = DocumentEditorOpening.Open(document, typeof(TestGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                Assert.NotNull(canvas);
+                var selected = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Cast<UnityEditor.Experimental.GraphView.GraphElement>().ToArray();
+                Assert.AreEqual(2, selected.Length);
+                var token = canvas.serializeGraphElements(selected);
+                Assert.IsTrue(canvas.canPasteSerializedData(token));
+                canvas.unserializeAndPaste("Paste", token);
+                Assert.AreEqual(4, document.Nodes.Count);
+                Assert.AreEqual(2, document.Edges.Count);
+            }
+            finally
+            {
+                if (window != null) window.Close();
+                UnityEngine.Object.DestroyImmediate(document);
+            }
+        }
+
+        [Test]
+        public void GroupWindowKeyboardCopiesSelectedEntryAndPastesAfterSelection()
+        {
+            var document = ScriptableObject.CreateInstance<TestGroup>();
+            var clipboardBefore = EditorGUIUtility.systemCopyBuffer;
+            EditorWindow window = null;
+            try
+            {
+                document.AddEntry(new TestEntry { Text = "first" });
+                document.AddEntry(new TestEntry { Text = "second" });
+                window = DocumentEditorOpening.Open(document, typeof(TestGroupWindow));
+                typeof(GroupEditorBase).GetMethod("EnsureList", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(window, null);
+                var list = (UnityEditorInternal.ReorderableList)typeof(GroupEditorBase).GetField("_list", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(window);
+                list.index = 0;
+                window.SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.C, modifiers = EventModifiers.Control });
+                window.SendEvent(new Event { type = EventType.KeyDown, keyCode = KeyCode.V, modifiers = EventModifiers.Control });
+                Assert.AreEqual(3, document.Entries.Count);
+                Assert.AreEqual("first", ((TestEntry)document.Entries[1]).Text);
+                Assert.AreNotEqual(document.Entries[0].Id, document.Entries[1].Id);
+                Assert.AreEqual("second", ((TestEntry)document.Entries[2]).Text);
+            }
+            finally
+            {
+                EditorGUIUtility.systemCopyBuffer = clipboardBefore;
+                if (window != null) window.Close();
+                UnityEngine.Object.DestroyImmediate(document);
+            }
+        }
+
+        [Test]
+        public void GraphWindowKeyboardCopiesSelectedNodes()
+        {
+            var document = ScriptableObject.CreateInstance<TestGraph>();
+            var clipboardBefore = EditorGUIUtility.systemCopyBuffer;
+            EditorWindow window = null;
+            try
+            {
+                document.AddNode(new TestNode());
+                window = DocumentEditorOpening.Open(document, typeof(TestGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var node = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().First();
+                canvas.AddToSelection(node);
+                canvas.Focus();
+                window.SendEvent(new Event { type = EventType.ValidateCommand, commandName = "Copy" });
+                window.SendEvent(new Event { type = EventType.ExecuteCommand, commandName = "Copy" });
+                window.SendEvent(new Event { type = EventType.ValidateCommand, commandName = "Paste" });
+                window.SendEvent(new Event { type = EventType.ExecuteCommand, commandName = "Paste" });
+                Assert.AreEqual(2, document.Nodes.Count);
+                Assert.AreNotEqual(document.Nodes[0].Id, document.Nodes[1].Id);
+            }
+            finally
+            {
+                EditorGUIUtility.systemCopyBuffer = clipboardBefore;
+                if (window != null) window.Close();
+                UnityEngine.Object.DestroyImmediate(document);
+            }
+        }
+
+        [Test]
+        public void EntryClipboardCopiesValuesAndRejectsIncompatibleFamilies()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry { Text = "original" };
+                var second = new TestEntry { Text = "next" };
+                group.AddEntry(first);
+                group.AddEntry(second);
+                var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+                var token = (string)clipboard.GetMethod("CopyEntry").Invoke(null, new object[] { first });
+                first.Text = "changed";
+                var canPaste = clipboard.GetMethod("CanPasteEntry");
+                Assert.IsFalse((bool)canPaste.Invoke(null, new object[] { token, typeof(OtherNodeBase) }));
+                var newId = (string)clipboard.GetMethod("PasteEntry").Invoke(null, new object[] { token, group, typeof(TestEntryBase), 1 });
+                Assert.AreNotEqual(first.Id, newId);
+                Assert.AreEqual("original", ((TestEntry)group.Entries[1]).Text);
+                Assert.AreEqual(second.Id, group.Entries[2].Id);
+                ((TestEntry)group.Entries[1]).Text = "copy";
+                Assert.AreEqual("changed", first.Text);
+                Undo.FlushUndoRecordObjects();
+                Undo.PerformUndo();
+                Assert.AreEqual(2, group.Entries.Count);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
         }
 
         [Test]

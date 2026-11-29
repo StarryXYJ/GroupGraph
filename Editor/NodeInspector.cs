@@ -21,17 +21,7 @@ namespace Lumerith.GroupGraph.Editor
         // Return true if this inspector handled the double-click.
         public virtual bool OnDoubleClick(NodeData node, GraphDocument document, EditorWindow window) => false;
 
-        public static void DrawDefaultFields(SerializedProperty node)
-        {
-            var child = node.Copy();
-            var end = child.GetEndProperty();
-            if (!child.NextVisible(true)) return;
-            do
-            {
-                if (SerializedProperty.EqualContents(child, end)) break;
-                EditorGUILayout.PropertyField(child, true);
-            } while (child.NextVisible(false));
-        }
+        public static void DrawDefaultFields(SerializedProperty node) => SerializedFields.DrawVisible(node);
     }
 
     internal static class NodeInspectorRegistry
