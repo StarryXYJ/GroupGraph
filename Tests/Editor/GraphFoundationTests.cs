@@ -60,7 +60,8 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public abstract class OtherNodeBase : NodeData { }
     [Serializable] public sealed class OtherNode : OtherNodeBase { }
     [Serializable] public abstract class TestEntryBase : EntryData { }
-    [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; [SerializeReference] public TestPayload Payload; }
+    public enum TestMode { Start = 2, Stop = 7 }
+    [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; public TestMode Mode; public TestGroup Target; [SerializeReference] public TestPayload Payload; }
     [Serializable] public sealed class ReferenceEntry : TestEntryBase, ICopyReferenceRemapper
     {
         public string ReferenceId;
@@ -353,6 +354,140 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.AreEqual("Opening scene", group.Entries[0].Name);
             }
             finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
+        public void GeneralSessionRejectsSceneReferencesInPersistentDocuments()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var sceneObject = new GameObject("GroupGraph reference test");
+            try
+            {
+                var node = new TestNode(); graph.AddNode(node);
+                AssetDatabase.CreateAsset(graph, _graphPath);
+                using (var edit = new GraphEditSession(graph, typeof(TestNodeBase)))
+                {
+                    Assert.Throws<ArgumentException>(() => edit.SetField(node.Id, "Reference", sceneObject));
+                    Assert.IsNull(edit.GetField(node.Id, "Reference"));
+                }
+                Assert.IsNull(((TestNode)graph.Nodes[0]).Reference);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(sceneObject); }
+        }
+
+        [Test]
+        public void GeneralSessionHandlesEnumsAndTypedObjectReferences()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            var other = ScriptableObject.CreateInstance<TestGroup>();
+            var wrong = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var entry = new TestEntry(); group.AddEntry(entry);
+                using (var edit = new GroupEditSession(group, typeof(TestEntryBase)))
+                {
+                    Assert.IsTrue(edit.Fields(entry.Id).Single(field => field.Name == "Mode").IsWritable);
+                    edit.SetField(entry.Id, "Mode", TestMode.Stop);
+                    edit.SetField(entry.Id, "Target", other);
+                    Assert.AreEqual(TestMode.Stop, edit.GetField(entry.Id, "Mode"));
+                    Assert.AreSame(other, edit.GetField(entry.Id, "Target"));
+                    Assert.Throws<ArgumentException>(() => edit.SetField(entry.Id, "Target", wrong));
+                    edit.Commit();
+                }
+                Assert.AreEqual(TestMode.Stop, ((TestEntry)group.Entries[0]).Mode);
+                Assert.AreSame(other, ((TestEntry)group.Entries[0]).Target);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); UnityEngine.Object.DestroyImmediate(other); UnityEngine.Object.DestroyImmediate(wrong); }
+        }
+
+        [Test]
+        public void GeneralGraphSessionPreviewsValidatesCommitsAndUndoesAsOneChange()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var reference = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var existing = new TestNode { Reference = reference };
+                graph.AddNode(existing);
+                using (var edit = new GraphEditSession(graph, typeof(TestNodeBase)))
+                {
+                    Assert.IsTrue(edit.AvailableTypes.Contains(typeof(TestNode)));
+                    Assert.AreEqual(7, edit.GetField(existing.Id, "Value"));
+                    Assert.AreSame(reference, edit.GetField(existing.Id, "Reference"));
+                    Assert.IsFalse(edit.Fields(existing.Id).Any(field => field.Name == "_id"));
+                    Assert.Throws<ArgumentException>(() => edit.SetField(existing.Id, "_id", "changed"));
+                    edit.SetField(existing.Id, "Value", 42);
+                    var next = edit.AddNode(typeof(SlotTestNode), Vector2.one);
+                    edit.Connect(existing.Id, "next", next, "second");
+                    Assert.AreEqual(2, edit.Nodes.Count);
+                    Assert.AreEqual("second", edit.Edges.Single().TargetPort);
+                    Assert.AreEqual(1, graph.Nodes.Count);
+                    StringAssert.Contains("second", edit.PreviewJson());
+                    edit.Commit();
+                }
+                Assert.AreEqual(2, graph.Nodes.Count);
+                Assert.AreEqual(42, ((TestNode)graph.Nodes[0]).Value);
+                Assert.AreSame(reference, ((TestNode)graph.Nodes[0]).Reference);
+                Assert.AreEqual("second", graph.Edges.Single().TargetPort);
+                Undo.FlushUndoRecordObjects(); Undo.PerformUndo();
+                Assert.AreEqual(1, graph.Nodes.Count);
+                Assert.AreEqual(7, ((TestNode)graph.Nodes[0]).Value);
+                Assert.AreSame(reference, ((TestNode)graph.Nodes[0]).Reference);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graph); UnityEngine.Object.DestroyImmediate(reference); }
+        }
+
+        [Test]
+        public void GeneralGroupSessionDetectsConflictsAndAppliesOrderedEntries()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry(); group.AddEntry(first);
+                using (var edit = new GroupEditSession(group, typeof(TestEntryBase)))
+                {
+                    var added = edit.InsertEntry(typeof(TestEntry), 1, "Wait");
+                    edit.SetField(added, "Text", "two seconds");
+                    edit.MoveEntry(added, 0);
+                    Assert.AreEqual("two seconds", edit.GetField(added, "Text"));
+                    Assert.AreEqual(1, group.Entries.Count);
+                    edit.Commit();
+                }
+                Assert.AreEqual("Wait", group.Entries[0].Name);
+                Assert.AreEqual("two seconds", ((TestEntry)group.Entries[0]).Text);
+                using (var stale = new GroupEditSession(group, typeof(TestEntryBase)))
+                {
+                    stale.RemoveEntry(group.Entries[0].Id);
+                    group.AddEntry(new TestEntry());
+                    Assert.Throws<InvalidOperationException>(() => stale.Commit());
+                    Assert.AreEqual(3, group.Entries.Count);
+                }
+                Undo.FlushUndoRecordObjects();
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
+        public void WindowEditSessionUsesItsBusinessConnectionPolicy()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            FilteredGraphWindow window = null;
+            try
+            {
+                window = (FilteredGraphWindow)DocumentEditorOpening.Open(graph, typeof(FilteredGraphWindow));
+                using (var edit = window.BeginEdit())
+                {
+                    var a = edit.AddNode(typeof(TestNode), Vector2.zero);
+                    var b = edit.AddNode(typeof(TestNode), Vector2.one);
+                    Assert.Throws<InvalidOperationException>(() => edit.Connect(a, "next", b, "in"));
+                    Assert.IsEmpty(edit.Edges);
+                    var c = edit.AddNode(typeof(CategorizedTestNode), Vector2.one);
+                    edit.Connect(a, "next", c, "in");
+                    edit.Commit();
+                }
+                Assert.AreEqual(1, graph.Edges.Count);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
         }
 
         [Test]

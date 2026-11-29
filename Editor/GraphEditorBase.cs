@@ -30,6 +30,7 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
+        public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect);
         public void OpenDocument(GraphDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected graph document type.", nameof(document));
@@ -231,17 +232,11 @@ namespace Lumerith.GroupGraph.Editor
             }
 
             private bool CanConnect(NodeData from, string output, NodeData to, string input) =>
-                SlotConnections.CanConnect(from, output, to, input) && _owner.CanConnect(from, output, to);
+                GraphEditing.CanConnect(from, output, to, input, _owner.CanConnect);
 
             private void Connect(NodeData from, string output, NodeData to, string input)
             {
-                var outputSlot = SlotConnections.Find(from, false, output);
-                var inputSlot = SlotConnections.Find(to, true, input);
-                foreach (var edge in _graph.Edges.Where(edge => edge != null &&
-                    (outputSlot.Exclusive && edge.SourceId == from.Id && edge.Port == output ||
-                     inputSlot.Exclusive && edge.TargetId == to.Id && edge.TargetPort == input)).ToArray())
-                    _graph.RemoveEdge(edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort);
-                _graph.AddEdge(new GraphEdge(from.Id, output, to.Id, input));
+                GraphEditing.Connect(_graph, from, output, to, input, _owner.CanConnect);
             }
 
             private sealed class EdgeListener : IEdgeConnectorListener

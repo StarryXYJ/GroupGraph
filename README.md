@@ -29,6 +29,26 @@ public sealed class ExampleNode : NodeData
 
 For shared static definitions the predicate receives the owning node as an argument; it must not capture a particular node instance. Both endpoints' predicates run on connection. Predicates used for search must be safe to call with default-constructed nodes that are not yet in a document.
 
+### Editor integration API
+
+`GraphEditSession` and `GroupEditSession` are Editor-only, transport-independent APIs for integrations and batch editing. Prefer `window.BeginEdit()` when an editor window is available: it supplies that window's node/entry family and, for graphs, its connection policy. Alternatively construct a session with a document, family and optional graph policy. `TypeDiscovery` returns eligible concrete types; session `Nodes`/`Entries`, graph `Edges`/`Issues`, `Fields` and `GetField` expose the draft, and `PreviewJson()` provides a Unity serialized preview. These are C# APIs, not an MCP server or a stable cross-project wire format.
+
+```csharp
+using (var edit = graphWindow.BeginEdit())
+{
+    var a = edit.AddNode(typeof(MyStartNode), new Vector2(20, 20));
+    var b = edit.AddNode(typeof(MyActionNode), new Vector2(250, 20));
+    edit.SetField(b, "Duration", 2f);
+    edit.Connect(a, "next", b, "in");
+    // Inspect edit.Nodes, edit.Edges, edit.Issues or edit.PreviewJson() here.
+    edit.Commit("Create action graph");
+}
+```
+
+Each session edits a temporary clone. Disposing without committing discards it. Commit checks that the original has not changed since the session began, checks identity and missing managed references, then applies the draft as one Undo operation; a stale session must be reopened. Connections use the same Slot and optional window policy as the graph editor and replace exclusive connections. Changing a dynamic Slot may leave a saved edge unresolved; `Issues` reports it without deleting data. Group sessions can insert, rename, move and remove entries. Currently field access supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object references; other field types appear in metadata as unsupported. Object references on persistent assets must point to persistent objects. Consumers should inspect `EditableFieldInfo.IsWritable` and `ValueType` rather than guessing. Custom drawers and business-specific field validation are not automatically invoked; integrations must supply additional validation where required. `PreviewJson()` is a full draft snapshot, not a semantic change list.
+
+Slot and window connection predicates can run multiple times and should be side-effect free. The nodes passed to a session policy belong to the draft; a policy that independently reads the window's original `Document` will see the original state, not staged edits. Such graph-wide policies need a draft-aware integration before they can reliably validate multi-step sessions.
+
 Import the **Independent Editors** sample through Package Manager for two unrelated concrete document types and windows. Create their assets using `Assets > Create > Lumerith > Group Graph Sample`, then double-click either asset. Right-click the graph canvas and choose `Create Node`, or press Space. The graph and the list do not reference each other. Reopening an asset focuses its existing window; different assets have independent windows.
 
 For an independent linear list, derive from `GroupDocument`, define a business-specific `EntryData` family, and derive a window from `GroupEditorBase` with `EntryBaseType` and `DocumentType`. Annotate that window with `[DocumentEditor(typeof(YourGroupDocument))]`. `DocumentEditorOpening.Open` is also available for explicit opening. Drawers can be customized by overriding `DrawNode` or `DrawEntry`.

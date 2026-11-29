@@ -25,6 +25,7 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual void OnEntryOpened(EntryData entry) { }
 
         public GroupDocument Document => _document;
+        public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
         public void OpenDocument(GroupDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected group document type.", nameof(document));
