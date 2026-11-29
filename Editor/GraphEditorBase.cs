@@ -15,6 +15,8 @@ namespace Lumerith.GroupGraph.Editor
         private GraphCanvas _canvas;
         private TypeSearchProvider _nodeSearch;
         private string _selectedId;
+        private InspectorStore<NodeInspector> _nodeInspectors;
+        private int _observedDirtyCount = -1;
         protected abstract Type NodeBaseType { get; }
         protected virtual Type DocumentType => typeof(GraphDocument);
         protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
@@ -22,7 +24,7 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual void DrawNode(SerializedProperty node)
         {
             var data = node.managedReferenceValue as NodeData;
-            var inspector = data == null ? null : NodeInspectorRegistry.Find(data.GetType());
+            var inspector = data == null ? null : GetNodeInspector(data);
             if (inspector == null) NodeInspector.DrawDefaultFields(node);
             else inspector.OnInspectorGUI(node);
         }
@@ -31,15 +33,19 @@ namespace Lumerith.GroupGraph.Editor
         public void OpenDocument(GraphDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected graph document type.", nameof(document));
+            if (_document != document) _nodeInspectors?.Clear();
             _document = document;
             _selectedId = null;
             titleContent = new GUIContent(document != null ? document.name : "Graph");
             Rebuild();
         }
-        protected virtual void OnEnable() { Undo.undoRedoPerformed += Rebuild; BuildUI(); }
+        protected virtual void OnEnable() { Undo.undoRedoPerformed += Rebuild; EditorApplication.update += OnEditorUpdate; BuildUI(); }
         protected virtual void OnDisable()
         {
             Undo.undoRedoPerformed -= Rebuild;
+            EditorApplication.update -= OnEditorUpdate;
+            _nodeInspectors?.Clear();
+            _nodeInspectors = null;
             if (_nodeSearch != null) DestroyImmediate(_nodeSearch);
             _nodeSearch = null;
         }
@@ -81,16 +87,38 @@ namespace Lumerith.GroupGraph.Editor
             if (serialized.ApplyModifiedProperties())
             {
                 _canvas.RefreshNode(_selectedId);
+                ObserveDocument();
                 Repaint();
             }
         }
 
-        private void Rebuild() { if (_canvas != null) _canvas.Populate(_document); Repaint(); }
+        private NodeInspector GetNodeInspector(NodeData data)
+        {
+            if (_nodeInspectors == null) _nodeInspectors = new InspectorStore<NodeInspector>(NodeInspectorRegistry.Find, inspector => inspector.OnClose());
+            return _nodeInspectors.Get(data.Id, data.GetType());
+        }
+
+        private void Rebuild()
+        {
+            if (_nodeInspectors != null)
+                _nodeInspectors.Retain(_document == null ? Enumerable.Empty<KeyValuePair<string, Type>>() : _document.Nodes.Where(node => node != null).Select(node => new KeyValuePair<string, Type>(node.Id, node.GetType())));
+            if (_canvas != null) _canvas.Populate(_document);
+            ObserveDocument();
+            Repaint();
+        }
+
+        private void ObserveDocument() => _observedDirtyCount = _document == null ? -1 : EditorUtility.GetDirtyCount(_document);
+
+        private void OnEditorUpdate()
+        {
+            if (_document != null && EditorUtility.GetDirtyCount(_document) != _observedDirtyCount) Rebuild();
+        }
         private void Mutate(string label, Action action)
         {
             Undo.RecordObject(_document, label);
             action();
             EditorUtility.SetDirty(_document);
+            ObserveDocument();
         }
 
         private sealed class GraphCanvas : GraphView
@@ -241,6 +269,8 @@ namespace Lumerith.GroupGraph.Editor
                             _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id);
                         foreach (var node in elements.OfType<NodeView>()) _graph.RemoveNode(node.Data.Id);
                     });
+                    if (_owner._nodeInspectors != null)
+                        _owner._nodeInspectors.Retain(_graph.Nodes.Where(node => node != null).Select(node => new KeyValuePair<string, Type>(node.Id, node.GetType())));
                 }
                 if (change.movedElements != null)
                 {
@@ -278,7 +308,7 @@ namespace Lumerith.GroupGraph.Editor
                         owner.Repaint();
                         if (evt.button == 0 && evt.clickCount == 2)
                         {
-                            var inspector = NodeInspectorRegistry.Find(Data.GetType());
+                            var inspector = owner.GetNodeInspector(Data);
                             if (inspector == null || !inspector.OnDoubleClick(Data, owner._document, owner)) owner.OnNodeOpened(Data);
                         }
                     });

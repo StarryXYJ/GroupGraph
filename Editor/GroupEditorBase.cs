@@ -17,6 +17,7 @@ namespace Lumerith.GroupGraph.Editor
         private TypeSearchProvider _entrySearch;
         private Vector2 _listScroll;
         private Vector2 _inspectorScroll;
+        private InspectorStore<EntryInspector> _entryInspectors;
         protected abstract Type EntryBaseType { get; }
         protected virtual Type DocumentType => typeof(GroupDocument);
         protected virtual void OnEntryOpened(EntryData entry) { }
@@ -25,6 +26,7 @@ namespace Lumerith.GroupGraph.Editor
         public void OpenDocument(GroupDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected group document type.", nameof(document));
+            if (_document != document) _entryInspectors?.Clear();
             _document = document;
             _serialized = null;
             _list = null;
@@ -36,6 +38,8 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual void OnDisable()
         {
             Undo.undoRedoPerformed -= OnUndoRedo;
+            _entryInspectors?.Clear();
+            _entryInspectors = null;
             if (_entrySearch != null) DestroyImmediate(_entrySearch);
             _entrySearch = null;
         }
@@ -44,6 +48,7 @@ namespace Lumerith.GroupGraph.Editor
         {
             if (_document == null) { EditorGUILayout.HelpBox("Open a group asset in the Project window.", MessageType.Info); return; }
             EnsureList();
+            RetainEntryInspectors();
             _serialized.Update();
             bool missingTypes = ManagedReferenceSafety.HasMissing(_document);
             bool missing = missingTypes || _document.Entries.Any(entry => entry == null);
@@ -78,7 +83,7 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual void DrawEntry(SerializedProperty entry)
         {
             var data = entry.managedReferenceValue as EntryData;
-            var inspector = data == null ? null : EntryInspectorRegistry.Find(data.GetType());
+            var inspector = data == null ? null : GetEntryInspector(data);
             if (inspector == null) EntryInspector.DrawDefaultFields(entry);
             else inspector.OnInspectorGUI(entry);
         }
@@ -100,7 +105,7 @@ namespace Lumerith.GroupGraph.Editor
                 if (evt.type == EventType.MouseDown && evt.button == 0 && evt.clickCount == 2 && rect.Contains(evt.mousePosition))
                 {
                     _list.index = index;
-                    var inspector = EntryInspectorRegistry.Find(entry.GetType());
+                    var inspector = GetEntryInspector(entry);
                     if (inspector == null || !inspector.OnDoubleClick(entry, _document, this)) OnEntryOpened(entry);
                     Repaint();
                     evt.Use();
@@ -111,6 +116,7 @@ namespace Lumerith.GroupGraph.Editor
                 if (list.index < 0 || list.index >= _document.Entries.Count) return;
                 Undo.RecordObject(_document, "Remove Entry");
                 _document.RemoveEntryAt(list.index);
+                RetainEntryInspectors();
                 EditorUtility.SetDirty(_document);
                 _serialized.Update();
                 list.index = Mathf.Min(list.index, _document.Entries.Count - 1);
@@ -222,9 +228,22 @@ namespace Lumerith.GroupGraph.Editor
 
         private void OnUndoRedo()
         {
+            RetainEntryInspectors();
             if (_serialized != null && _serialized.targetObject != null) _serialized.Update();
             if (_list != null && _document != null) _list.index = Mathf.Min(_list.index, _document.Entries.Count - 1);
             Repaint();
+        }
+
+        private EntryInspector GetEntryInspector(EntryData data)
+        {
+            if (_entryInspectors == null) _entryInspectors = new InspectorStore<EntryInspector>(EntryInspectorRegistry.Find, inspector => inspector.OnClose());
+            return _entryInspectors.Get(data.Id, data.GetType());
+        }
+
+        private void RetainEntryInspectors()
+        {
+            if (_entryInspectors != null)
+                _entryInspectors.Retain(_document == null ? Enumerable.Empty<System.Collections.Generic.KeyValuePair<string, Type>>() : _document.Entries.Where(entry => entry != null).Select(entry => new System.Collections.Generic.KeyValuePair<string, Type>(entry.Id, entry.GetType())));
         }
     }
 }

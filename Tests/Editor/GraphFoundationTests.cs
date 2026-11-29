@@ -22,6 +22,14 @@ namespace Lumerith.GroupGraph.Tests
         public override System.Collections.Generic.IEnumerable<string> OutputPorts => Extra ? new[] { "next", "extra" } : new[] { "next" };
     }
     [Serializable] public sealed class CustomInspectorNode : TestNodeBase { [Header("Settings")] public int Amount = 2; }
+    [Serializable] public sealed class StatefulNode : TestNodeBase { }
+    [NodeInspector(typeof(StatefulNode))]
+    public sealed class StatefulNodeInspector : NodeInspector
+    {
+        public static int Closed;
+        public int State;
+        public override void OnClose() { Closed++; }
+    }
     [NodeInspector(typeof(CustomInspectorNode))]
     public sealed class CustomInspectorNodeEditor : NodeInspector { }
     [Serializable, NodeMenu("Labeled Node", "Tools/Testing")] public sealed class CategorizedTestNode : TestNodeBase { }
@@ -48,6 +56,14 @@ namespace Lumerith.GroupGraph.Tests
         }
     }
     [Serializable, EntryMenu("Labeled Entry", "Tools/Testing")] public sealed class CategorizedTestEntry : TestEntryBase { [Header("Settings")] public int Amount; }
+    [Serializable] public sealed class StatefulEntry : TestEntryBase { }
+    [EntryInspector(typeof(StatefulEntry))]
+    public sealed class StatefulEntryInspector : EntryInspector
+    {
+        public static int Closed;
+        public int State;
+        public override void OnClose() { Closed++; }
+    }
     [EntryInspector(typeof(CategorizedTestEntry))]
     public sealed class CategorizedTestEntryInspector : EntryInspector { }
     public sealed class TestGraphWindow : GraphEditorBase
@@ -596,6 +612,96 @@ namespace Lumerith.GroupGraph.Tests
                 UnityEngine.Object.DestroyImmediate(first);
                 UnityEngine.Object.DestroyImmediate(second);
                 UnityEngine.Object.DestroyImmediate(group);
+            }
+        }
+
+        [Test]
+        public void InspectorStateIsPerItemAndWindowAndIsClosedOnRemovalAndSwitch()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            var otherGroup = ScriptableObject.CreateInstance<TestGroup>();
+            TestGraphWindow firstWindow = null;
+            TestGraphWindow secondWindow = null;
+            TestGroupWindow groupWindow = null;
+            TestGroupWindow secondGroupWindow = null;
+            StatefulNodeInspector.Closed = 0;
+            StatefulEntryInspector.Closed = 0;
+            try
+            {
+                var first = new StatefulNode();
+                var second = new StatefulNode();
+                graph.AddNode(first);
+                graph.AddNode(second);
+                firstWindow = ScriptableObject.CreateInstance<TestGraphWindow>();
+                secondWindow = ScriptableObject.CreateInstance<TestGraphWindow>();
+                firstWindow.OpenDocument(graph);
+                secondWindow.OpenDocument(graph);
+                var getNode = typeof(GraphEditorBase).GetMethod("GetNodeInspector", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var a = (StatefulNodeInspector)getNode.Invoke(firstWindow, new object[] { first });
+                var again = getNode.Invoke(firstWindow, new object[] { first });
+                var b = (StatefulNodeInspector)getNode.Invoke(firstWindow, new object[] { second });
+                var otherWindow = (StatefulNodeInspector)getNode.Invoke(secondWindow, new object[] { first });
+                Assert.AreSame(a, again);
+                Assert.AreNotSame(a, b);
+                Assert.AreNotSame(a, otherWindow);
+                a.State = 42;
+                Assert.AreEqual(0, b.State);
+                Assert.AreEqual(0, otherWindow.State);
+                graph.AddNode(new TestNode());
+                EditorUtility.SetDirty(graph);
+                var update = typeof(GraphEditorBase).GetMethod("OnEditorUpdate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                update.Invoke(firstWindow, null);
+                update.Invoke(secondWindow, null);
+                var firstCanvas = firstWindow.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var secondCanvas = secondWindow.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                Assert.AreEqual(3, firstCanvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Count());
+                Assert.AreEqual(3, secondCanvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().Count());
+                graph.RemoveNode(first.Id);
+                var rebuild = typeof(GraphEditorBase).GetMethod("Rebuild", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                rebuild.Invoke(firstWindow, null);
+                rebuild.Invoke(secondWindow, null);
+                Assert.AreEqual(2, StatefulNodeInspector.Closed);
+                firstWindow.OpenDocument(null);
+                Assert.AreEqual(3, StatefulNodeInspector.Closed);
+                firstWindow.OpenDocument(graph);
+                getNode.Invoke(firstWindow, new object[] { second });
+                UnityEngine.Object.DestroyImmediate(firstWindow);
+                firstWindow = null;
+                Assert.AreEqual(4, StatefulNodeInspector.Closed);
+
+                var entryA = new StatefulEntry();
+                var entryB = new StatefulEntry();
+                group.AddEntry(entryA);
+                group.AddEntry(entryB);
+                groupWindow = ScriptableObject.CreateInstance<TestGroupWindow>();
+                groupWindow.OpenDocument(group);
+                secondGroupWindow = ScriptableObject.CreateInstance<TestGroupWindow>();
+                secondGroupWindow.OpenDocument(group);
+                var getEntry = typeof(GroupEditorBase).GetMethod("GetEntryInspector", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var inspectorA = (StatefulEntryInspector)getEntry.Invoke(groupWindow, new object[] { entryA });
+                var inspectorB = (StatefulEntryInspector)getEntry.Invoke(groupWindow, new object[] { entryB });
+                var otherEntryWindow = (StatefulEntryInspector)getEntry.Invoke(secondGroupWindow, new object[] { entryA });
+                Assert.AreNotSame(inspectorA, inspectorB);
+                Assert.AreNotSame(inspectorA, otherEntryWindow);
+                inspectorA.State = 10;
+                Assert.AreEqual(0, inspectorB.State);
+                group.RemoveEntryAt(0);
+                typeof(GroupEditorBase).GetMethod("RetainEntryInspectors", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(groupWindow, null);
+                typeof(GroupEditorBase).GetMethod("RetainEntryInspectors", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(secondGroupWindow, null);
+                Assert.AreEqual(2, StatefulEntryInspector.Closed);
+                groupWindow.OpenDocument(otherGroup);
+                Assert.AreEqual(3, StatefulEntryInspector.Closed);
+            }
+            finally
+            {
+                if (firstWindow != null) UnityEngine.Object.DestroyImmediate(firstWindow);
+                if (secondWindow != null) UnityEngine.Object.DestroyImmediate(secondWindow);
+                if (groupWindow != null) UnityEngine.Object.DestroyImmediate(groupWindow);
+                if (secondGroupWindow != null) UnityEngine.Object.DestroyImmediate(secondGroupWindow);
+                UnityEngine.Object.DestroyImmediate(graph);
+                UnityEngine.Object.DestroyImmediate(group);
+                UnityEngine.Object.DestroyImmediate(otherGroup);
             }
         }
     }

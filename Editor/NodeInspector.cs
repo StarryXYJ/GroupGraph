@@ -20,23 +20,25 @@ namespace Lumerith.GroupGraph.Editor
 
         // Return true if this inspector handled the double-click.
         public virtual bool OnDoubleClick(NodeData node, GraphDocument document, EditorWindow window) => false;
+        /// <summary>Called when this window no longer owns the inspector instance.</summary>
+        public virtual void OnClose() { }
 
         public static void DrawDefaultFields(SerializedProperty node) => SerializedFields.DrawVisible(node);
     }
 
     internal static class NodeInspectorRegistry
     {
-        private static Dictionary<Type, NodeInspector> _inspectors;
+        private static Dictionary<Type, Type> _inspectors;
 
         public static NodeInspector Find(Type nodeType)
         {
             if (_inspectors == null) Build();
-            return _inspectors.TryGetValue(nodeType, out var inspector) ? inspector : null;
+            return _inspectors.TryGetValue(nodeType, out var inspector) ? (NodeInspector)Activator.CreateInstance(inspector) : null;
         }
 
         private static void Build()
         {
-            _inspectors = new Dictionary<Type, NodeInspector>();
+            _inspectors = new Dictionary<Type, Type>();
             var duplicates = new HashSet<Type>();
             foreach (var type in TypeCache.GetTypesWithAttribute<NodeInspectorAttribute>())
             {
@@ -49,7 +51,7 @@ namespace Lumerith.GroupGraph.Editor
                     if (duplicates.Add(metadata.NodeType)) Debug.LogError($"Multiple node inspectors registered for {metadata.NodeType.FullName}.");
                     continue;
                 }
-                _inspectors.Add(metadata.NodeType, (NodeInspector)Activator.CreateInstance(type));
+                _inspectors.Add(metadata.NodeType, type);
             }
         }
     }

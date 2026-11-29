@@ -17,22 +17,24 @@ namespace Lumerith.GroupGraph.Editor
     {
         public virtual void OnInspectorGUI(SerializedProperty entry) => DrawDefaultFields(entry);
         public virtual bool OnDoubleClick(EntryData entry, GroupDocument document, EditorWindow window) => false;
+        /// <summary>Called when this window no longer owns the inspector instance.</summary>
+        public virtual void OnClose() { }
         public static void DrawDefaultFields(SerializedProperty entry) => SerializedFields.DrawVisible(entry);
     }
 
     internal static class EntryInspectorRegistry
     {
-        private static Dictionary<Type, EntryInspector> _inspectors;
+        private static Dictionary<Type, Type> _inspectors;
 
         public static EntryInspector Find(Type entryType)
         {
             if (_inspectors == null) Build();
-            return _inspectors.TryGetValue(entryType, out var inspector) ? inspector : null;
+            return _inspectors.TryGetValue(entryType, out var inspector) ? (EntryInspector)Activator.CreateInstance(inspector) : null;
         }
 
         private static void Build()
         {
-            _inspectors = new Dictionary<Type, EntryInspector>();
+            _inspectors = new Dictionary<Type, Type>();
             var duplicates = new HashSet<Type>();
             foreach (var type in TypeCache.GetTypesWithAttribute<EntryInspectorAttribute>())
             {
@@ -45,7 +47,7 @@ namespace Lumerith.GroupGraph.Editor
                     if (duplicates.Add(metadata.EntryType)) Debug.LogError($"Multiple entry inspectors registered for {metadata.EntryType.FullName}.");
                     continue;
                 }
-                _inspectors.Add(metadata.EntryType, (EntryInspector)Activator.CreateInstance(type));
+                _inspectors.Add(metadata.EntryType, type);
             }
         }
     }
