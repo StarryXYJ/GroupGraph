@@ -1,0 +1,12 @@
+{
+  "name": "com.lumerith.groupgraph",
+  "version": "0.1.0",
+  "displayName": "Lumerith Group Graph",
+  "description": "Reusable group graph authoring and execution foundation.",
+  "unity": "2022.3",
+  "unityRelease": "62f3",
+  "author": { "name": "Lumerith" },
+  "samples": [
+    { "displayName": "Independent Editors", "description": "Minimal graph and list consumers.", "path": "Samples~/IndependentEditors" }
+  ]
+}

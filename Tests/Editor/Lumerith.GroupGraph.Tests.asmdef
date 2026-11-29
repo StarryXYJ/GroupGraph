@@ -1,0 +1,8 @@
+{
+  "name": "Lumerith.GroupGraph.Tests",
+  "rootNamespace": "Lumerith.GroupGraph.Tests",
+  "references": ["Lumerith.GroupGraph", "Lumerith.GroupGraph.Editor"],
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}

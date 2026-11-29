@@ -1,0 +1,20 @@
+# Unity and IDE generated files
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Bb]uild/
+[Bb]uilds/
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.user
+*.userprefs
+*.pdb
+*.mdb
+*.unitypackage
+.DS_Store
+Thumbs.db

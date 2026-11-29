@@ -1,0 +1,245 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Experimental.GraphView;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace Lumerith.GroupGraph.Editor
+{
+    // Business windows supply a document, node family and optional connection policy.
+    public abstract class GraphEditorBase : EditorWindow
+    {
+        [SerializeField] private GraphDocument _document;
+        private GraphCanvas _canvas;
+        private NodeSearchProvider _nodeSearch;
+        private string _selectedId;
+        protected abstract Type NodeBaseType { get; }
+        protected virtual Type DocumentType => typeof(GraphDocument);
+        protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
+        protected virtual void OnNodeOpened(NodeData node) { }
+        protected virtual void DrawNode(SerializedProperty node)
+        {
+            var data = node.managedReferenceValue as NodeData;
+            var inspector = data == null ? null : NodeInspectorRegistry.Find(data.GetType());
+            if (inspector == null) NodeInspector.DrawDefaultFields(node);
+            else inspector.OnInspectorGUI(node);
+        }
+
+        public GraphDocument Document => _document;
+        public void OpenDocument(GraphDocument document)
+        {
+            if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected graph document type.", nameof(document));
+            _document = document;
+            _selectedId = null;
+            titleContent = new GUIContent(document != null ? document.name : "Graph");
+            Rebuild();
+        }
+        protected virtual void OnEnable() { Undo.undoRedoPerformed += Rebuild; BuildUI(); }
+        protected virtual void OnDisable()
+        {
+            Undo.undoRedoPerformed -= Rebuild;
+            if (_nodeSearch != null) DestroyImmediate(_nodeSearch);
+            _nodeSearch = null;
+        }
+
+        private void BuildUI()
+        {
+            rootVisualElement.Clear();
+            var toolbar = new IMGUIContainer(() =>
+            {
+                if (_document == null) EditorGUILayout.HelpBox("Open a graph asset in the Project window.", MessageType.Info);
+                if (_document != null && HasMissingNodes()) EditorGUILayout.HelpBox("A node type is missing. Graph editing is disabled to preserve its data.", MessageType.Error);
+                else if (_document != null && HasUnresolvedEdges()) EditorGUILayout.HelpBox("Some edges reference missing nodes or ports. They remain saved but cannot be displayed.", MessageType.Warning);
+            });
+            rootVisualElement.Add(toolbar);
+            var split = new VisualElement { style = { flexDirection = FlexDirection.Row, flexGrow = 1 } };
+            _canvas = new GraphCanvas(this) { style = { flexGrow = 1 } };
+            split.Add(_canvas);
+            var inspector = new IMGUIContainer(DrawInspector) { style = { width = 270 } };
+            split.Add(inspector);
+            rootVisualElement.Add(split);
+            Rebuild();
+        }
+
+        private bool HasMissingNodes() => _document.Nodes.Any(node => node == null);
+
+        private bool HasUnresolvedEdges()
+        {
+            foreach (var edge in _document.Edges)
+            {
+                if (edge == null) return true;
+                var source = _document.Nodes.FirstOrDefault(node => node != null && node.Id == edge.SourceId);
+                var target = _document.Nodes.FirstOrDefault(node => node != null && node.Id == edge.TargetId);
+                if (source == null || target == null || source.OutputPorts == null || !source.OutputPorts.Contains(edge.Port)) return true;
+            }
+            return false;
+        }
+
+        private void DrawInspector()
+        {
+            EditorGUILayout.LabelField("Node", EditorStyles.boldLabel);
+            if (_document == null || HasMissingNodes() || string.IsNullOrEmpty(_selectedId)) return;
+            int index = -1;
+            for (int i = 0; i < _document.Nodes.Count; i++) if (_document.Nodes[i].Id == _selectedId) { index = i; break; }
+            if (index < 0) return;
+            var serialized = new SerializedObject(_document);
+            serialized.Update();
+            DrawNode(serialized.FindProperty("_nodes").GetArrayElementAtIndex(index));
+            if (serialized.ApplyModifiedProperties()) Rebuild();
+        }
+
+        private void Rebuild() { if (_canvas != null) _canvas.Populate(_document); Repaint(); }
+        private void Mutate(string label, Action action)
+        {
+            Undo.RecordObject(_document, label);
+            action();
+            EditorUtility.SetDirty(_document);
+        }
+
+        private sealed class GraphCanvas : GraphView
+        {
+            private readonly GraphEditorBase _owner;
+            private GraphDocument _graph;
+            private bool _loading;
+            public GraphCanvas(GraphEditorBase owner)
+            {
+                _owner = owner;
+                Insert(0, new GridBackground());
+                SetupZoom(ContentZoomer.DefaultMinScale, ContentZoomer.DefaultMaxScale);
+                this.AddManipulator(new ContentDragger());
+                this.AddManipulator(new SelectionDragger());
+                this.AddManipulator(new RectangleSelector());
+                graphViewChanged = Changed;
+                nodeCreationRequest = request => ShowNodeMenu(request.screenMousePosition);
+            }
+
+            public void Populate(GraphDocument graph)
+            {
+                _loading = true;
+                DeleteElements(graphElements.ToList());
+                _graph = graph;
+                if (_graph != null)
+                {
+                    var nodes = new Dictionary<string, NodeView>();
+                    foreach (var data in _graph.Nodes)
+                    {
+                        if (data == null || nodes.ContainsKey(data.Id)) continue;
+                        var view = new NodeView(data, _owner);
+                        nodes.Add(data.Id, view);
+                        AddElement(view);
+                    }
+                    foreach (var edge in _graph.Edges)
+                    {
+                        if (edge == null || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) continue;
+                        var view = output.ConnectTo(to.Input);
+                        AddElement(view);
+                    }
+                }
+                _loading = false;
+            }
+
+            public override List<Port> GetCompatiblePorts(Port startPort, NodeAdapter nodeAdapter)
+            {
+                return ports.ToList().Where(port => port.direction != startPort.direction && port.node != startPort.node).ToList();
+            }
+
+            private void AddNode(Type nodeType, Vector2 position)
+            {
+                var node = (NodeData)Activator.CreateInstance(nodeType);
+                node.Title = nodeType.Name;
+                node.Position = position;
+                _owner.Mutate("Add Node", () => _graph.AddNode(node));
+                _owner.Rebuild();
+            }
+
+            private void ShowNodeMenu(Vector2 screenPosition)
+            {
+                if (_graph == null || _owner.HasMissingNodes()) return;
+                var position = contentViewContainer.WorldToLocal(screenPosition - _owner.position.position);
+                var document = _graph;
+                if (_owner._nodeSearch == null)
+                {
+                    _owner._nodeSearch = ScriptableObject.CreateInstance<NodeSearchProvider>();
+                    _owner._nodeSearch.hideFlags = HideFlags.HideAndDontSave;
+                }
+                _owner._nodeSearch.Configure(
+                    TypeDiscovery.ConcreteTypes(_owner.NodeBaseType).Where(type => typeof(NodeData).IsAssignableFrom(type)),
+                    nodeType => { if (_graph == document && _graph != null && !_owner.HasMissingNodes()) AddNode(nodeType, position); });
+                SearchWindow.Open(new SearchWindowContext(screenPosition), _owner._nodeSearch);
+            }
+
+            private GraphViewChange Changed(GraphViewChange change)
+            {
+                if (_loading || _graph == null) return change;
+                if (_owner.HasMissingNodes()) { change.edgesToCreate?.Clear(); change.elementsToRemove?.Clear(); return change; }
+                if (change.edgesToCreate != null)
+                {
+                    foreach (var edge in change.edgesToCreate.ToArray())
+                    {
+                        var from = (NodeView)edge.output.node;
+                        var to = (NodeView)edge.input.node;
+                        var port = (string)edge.output.userData;
+                        if (!_owner.CanConnect(from.Data, port, to.Data) || _graph.Edges.Any(e => e.SourceId == from.Data.Id && e.Port == port && e.TargetId == to.Data.Id))
+                        { change.edgesToCreate.Remove(edge); continue; }
+                        _owner.Mutate("Connect Nodes", () => _graph.AddEdge(new GraphEdge(from.Data.Id, port, to.Data.Id)));
+                    }
+                }
+                if (change.elementsToRemove != null)
+                {
+                    var elements = change.elementsToRemove.ToArray();
+                    _owner.Mutate("Delete Graph Elements", () =>
+                    {
+                        foreach (var edge in elements.OfType<Edge>())
+                            _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id);
+                        foreach (var node in elements.OfType<NodeView>()) _graph.RemoveNode(node.Data.Id);
+                    });
+                }
+                if (change.movedElements != null)
+                {
+                    var moved = change.movedElements.OfType<NodeView>().ToArray();
+                    if (moved.Length != 0) _owner.Mutate("Move Nodes", () => { foreach (var node in moved) node.Data.Position = node.GetPosition().position; });
+                }
+                return change;
+            }
+
+            private sealed class NodeView : Node
+            {
+                public NodeData Data { get; }
+                public Port Input { get; }
+                public Dictionary<string, Port> Outputs { get; } = new Dictionary<string, Port>();
+                public NodeView(NodeData data, GraphEditorBase owner)
+                {
+                    Data = data;
+                    title = data.Title;
+                    SetPosition(new Rect(data.Position, new Vector2(200, 150)));
+                    Input = InstantiatePort(Orientation.Horizontal, Direction.Input, Port.Capacity.Multi, typeof(bool));
+                    Input.portName = "In";
+                    inputContainer.Add(Input);
+                    foreach (var key in data.OutputPorts ?? Array.Empty<string>())
+                    {
+                        if (string.IsNullOrEmpty(key) || Outputs.ContainsKey(key)) continue;
+                        var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
+                        output.portName = key;
+                        output.userData = key;
+                        Outputs.Add(key, output);
+                        outputContainer.Add(output);
+                    }
+                    RefreshExpandedState();
+                    RefreshPorts();
+                    RegisterCallback<MouseDownEvent>(evt =>
+                    {
+                        owner._selectedId = data.Id;
+                        owner.Repaint();
+                        if (evt.button == 0 && evt.clickCount == 2)
+                        {
+                            var inspector = NodeInspectorRegistry.Find(data.GetType());
+                            if (inspector == null || !inspector.OnDoubleClick(data, owner._document, owner)) owner.OnNodeOpened(data);
+                        }
+                    });
+                }
+            }
+        }
+    }
+}

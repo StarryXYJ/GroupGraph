@@ -1,0 +1,6 @@
+{
+  "name": "Lumerith.GroupGraph.Editor",
+  "rootNamespace": "Lumerith.GroupGraph.Editor",
+  "references": ["Lumerith.GroupGraph"],
+  "includePlatforms": ["Editor"]
+}
