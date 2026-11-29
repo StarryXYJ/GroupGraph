@@ -50,8 +50,8 @@ namespace Lumerith.GroupGraph.Editor
             var toolbar = new IMGUIContainer(() =>
             {
                 if (_document == null) EditorGUILayout.HelpBox("Open a graph asset in the Project window.", MessageType.Info);
-                if (_document != null && HasMissingNodes()) EditorGUILayout.HelpBox("A node type is missing. Graph editing is disabled to preserve its data.", MessageType.Error);
-                else if (_document != null && HasUnresolvedEdges()) EditorGUILayout.HelpBox("Some edges reference missing nodes or ports. They remain saved but cannot be displayed.", MessageType.Warning);
+                if (_document != null)
+                    foreach (var issue in GraphValidation.Validate(_document)) EditorGUILayout.HelpBox(issue.Message, MessageType.Warning);
             });
             rootVisualElement.Add(toolbar);
             var split = new TwoPaneSplitView(1, 270, TwoPaneSplitViewOrientation.Horizontal) { style = { flexGrow = 1 } };
@@ -63,19 +63,7 @@ namespace Lumerith.GroupGraph.Editor
             Rebuild();
         }
 
-        private bool HasMissingNodes() => _document.Nodes.Any(node => node == null);
-
-        private bool HasUnresolvedEdges()
-        {
-            foreach (var edge in _document.Edges)
-            {
-                if (edge == null) return true;
-                var source = _document.Nodes.FirstOrDefault(node => node != null && node.Id == edge.SourceId);
-                var target = _document.Nodes.FirstOrDefault(node => node != null && node.Id == edge.TargetId);
-                if (source == null || target == null || source.OutputPorts == null || !source.OutputPorts.Contains(edge.Port)) return true;
-            }
-            return false;
-        }
+        private bool HasMissingNodes() => GraphValidation.Validate(_document).Any(issue => issue.Code == "node.missing" || issue.Code == "node.id.empty" || issue.Code == "node.id.duplicate");
 
         private void DrawInspector()
         {
@@ -140,14 +128,14 @@ namespace Lumerith.GroupGraph.Editor
                     var nodes = new Dictionary<string, NodeView>();
                     foreach (var data in _graph.Nodes)
                     {
-                        if (data == null || nodes.ContainsKey(data.Id)) continue;
+                        if (data == null || string.IsNullOrWhiteSpace(data.Id) || nodes.ContainsKey(data.Id)) continue;
                         var view = new NodeView(data, _owner);
                         nodes.Add(data.Id, view);
                         AddElement(view);
                     }
                     foreach (var edge in _graph.Edges)
                     {
-                        if (edge == null || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) continue;
+                        if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) continue;
                         var view = output.ConnectTo(to.Input);
                         AddElement(view);
                     }
@@ -196,7 +184,7 @@ namespace Lumerith.GroupGraph.Editor
                         var from = (NodeView)edge.output.node;
                         var to = (NodeView)edge.input.node;
                         var port = (string)edge.output.userData;
-                        if (!_owner.CanConnect(from.Data, port, to.Data) || _graph.Edges.Any(e => e.SourceId == from.Data.Id && e.Port == port && e.TargetId == to.Data.Id))
+                        if (!_owner.CanConnect(from.Data, port, to.Data) || _graph.Edges.Any(e => e != null && e.SourceId == from.Data.Id && e.Port == port && e.TargetId == to.Data.Id))
                         { change.edgesToCreate.Remove(edge); continue; }
                         _owner.Mutate("Connect Nodes", () => _graph.AddEdge(new GraphEdge(from.Data.Id, port, to.Data.Id)));
                     }
@@ -232,15 +220,19 @@ namespace Lumerith.GroupGraph.Editor
                     Input = InstantiatePort(Orientation.Horizontal, Direction.Input, Port.Capacity.Multi, typeof(bool));
                     Input.portName = "In";
                     inputContainer.Add(Input);
-                    foreach (var key in data.OutputPorts ?? Array.Empty<string>())
+                    try
                     {
-                        if (string.IsNullOrEmpty(key) || Outputs.ContainsKey(key)) continue;
-                        var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
-                        output.portName = key;
-                        output.userData = key;
-                        Outputs.Add(key, output);
-                        outputContainer.Add(output);
+                        foreach (var key in data.OutputPorts ?? Array.Empty<string>())
+                        {
+                            if (string.IsNullOrWhiteSpace(key) || Outputs.ContainsKey(key)) continue;
+                            var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
+                            output.portName = key;
+                            output.userData = key;
+                            Outputs.Add(key, output);
+                            outputContainer.Add(output);
+                        }
                     }
+                    catch (Exception) { /* GraphValidation reports the failing node without losing its data. */ }
                     RefreshExpandedState();
                     RefreshPorts();
                     RegisterCallback<MouseDownEvent>(evt =>

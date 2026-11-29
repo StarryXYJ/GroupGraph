@@ -10,6 +10,7 @@ namespace Lumerith.GroupGraph.Tests
 {
     [Serializable] public abstract class TestNodeBase : NodeData { }
     [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; }
+    [Serializable] public sealed class InvalidPortsNode : TestNodeBase { public override System.Collections.Generic.IEnumerable<string> OutputPorts => new[] { "", "next", "next" }; }
     [Serializable] public sealed class CustomInspectorNode : TestNodeBase { [Header("Settings")] public int Amount = 2; }
     [NodeInspector(typeof(CustomInspectorNode))]
     public sealed class CustomInspectorNodeEditor : NodeInspector { }
@@ -57,6 +58,40 @@ namespace Lumerith.GroupGraph.Tests
             CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(TestNode));
             CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(OtherNode));
             CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestEntryBase)), typeof(TestEntry));
+        }
+
+        [Test]
+        public void ValidationReportsCorruptTopologyWithoutChangingTheDocument()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            EditorWindow window = null;
+            try
+            {
+                var first = new InvalidPortsNode();
+                var second = new TestNode();
+                graph.AddNode(first);
+                graph.AddNode(second);
+                Assert.Throws<ArgumentException>(() => graph.AddNode(first));
+                var serialized = new SerializedObject(graph);
+                serialized.Update();
+                serialized.FindProperty("_nodes").GetArrayElementAtIndex(1).FindPropertyRelative("_id").stringValue = first.Id;
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                graph.AddEdge(new GraphEdge(null, "next", "missing"));
+                graph.AddEdge(new GraphEdge(first.Id, "absent", first.Id));
+                var codes = GraphValidation.Validate(graph).Select(issue => issue.Code).ToArray();
+                CollectionAssert.Contains(codes, "node.id.duplicate");
+                CollectionAssert.Contains(codes, "port.id.empty");
+                CollectionAssert.Contains(codes, "port.id.duplicate");
+                CollectionAssert.Contains(codes, "edge.source.invalid");
+                CollectionAssert.Contains(codes, "edge.target.invalid");
+                Assert.AreEqual(2, graph.Nodes.Count);
+                Assert.AreEqual(2, graph.Edges.Count);
+                window = DocumentEditorOpening.Open(graph, typeof(TestGraphWindow));
+                Assert.NotNull(window);
+                Assert.AreEqual(2, graph.Nodes.Count);
+                Assert.AreEqual(2, graph.Edges.Count);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
         }
 
         [Test]

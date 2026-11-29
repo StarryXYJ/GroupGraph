@@ -49,14 +49,20 @@ namespace Lumerith.GroupGraph
         public int Version => _version;
         public IReadOnlyList<NodeData> Nodes => _nodes;
         public IReadOnlyList<GraphEdge> Edges => _edges;
-        public void AddNode(NodeData node) { if (node == null) throw new ArgumentNullException(nameof(node)); _nodes.Add(node); }
+        public void AddNode(NodeData node)
+        {
+            if (node == null) throw new ArgumentNullException(nameof(node));
+            if (string.IsNullOrWhiteSpace(node.Id) || _nodes.Exists(existing => existing != null && existing.Id == node.Id))
+                throw new ArgumentException("Node ID must be nonempty and unique.", nameof(node));
+            _nodes.Add(node);
+        }
         public void RemoveNode(string id)
         {
             _nodes.RemoveAll(node => node != null && node.Id == id);
-            _edges.RemoveAll(edge => edge.SourceId == id || edge.TargetId == id);
+            _edges.RemoveAll(edge => edge != null && (edge.SourceId == id || edge.TargetId == id));
         }
         public void AddEdge(GraphEdge edge) { if (edge == null) throw new ArgumentNullException(nameof(edge)); _edges.Add(edge); }
-        public void RemoveEdge(string source, string port, string target) => _edges.RemoveAll(edge => edge.SourceId == source && edge.Port == port && edge.TargetId == target);
+        public void RemoveEdge(string source, string port, string target) => _edges.RemoveAll(edge => edge != null && edge.SourceId == source && edge.Port == port && edge.TargetId == target);
     }
 
     public abstract class GroupDocument : ScriptableObject
