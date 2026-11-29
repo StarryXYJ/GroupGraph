@@ -22,4 +22,10 @@ The Editor discovers concrete serializable types with public parameterless const
 
 `GraphValidation.Validate` reports missing or duplicate node identities, invalid output ports and invalid edges without rewriting the document. The graph window displays these diagnostics; business-specific connection policies remain the consumer's responsibility.
 
-Limitations: `[SerializeReference]` uses C# assembly/type identities, so renaming or removing types needs an explicit migration plan. Editing is disabled when managed types are missing; preservation and recovery across all Unity versions have not been validated. GraphView is an experimental Unity Editor API. Viewport persistence, built-in creation of arbitrary document assets, stable custom type IDs and dynamic port migration are not yet implemented. Consumers create their own concrete assets via normal Unity authoring APIs.
+### Type changes and missing data
+
+`[SerializeReference]` stores C# assembly, namespace and type identities. Before changing them, back up affected assets and test migration on copies. Unity's `[MovedFrom]` attribute can describe a former name, namespace and assembly; the EditMode suite verifies one same-assembly class rename on Unity 2022.3. This does not establish support for every assembly move, field/schema change or older Unity version. Preserve existing serialized field names or provide an appropriate field migration as well.
+
+The graph and group editors detect Unity-reported missing managed-reference types, including nested references. They show the missing type identities and disable edits or paste to avoid accidentally replacing unresolved data. Restore the missing types or use a separately tested migration, then reopen the asset. The editors do not automatically rewrite serialized files or repair missing types. External scripts can still mutate assets, so this guard is not a general backup or a guarantee against data loss.
+
+Other limitations: GraphView is an experimental Unity Editor API. Viewport persistence, built-in creation of arbitrary document assets, stable custom type IDs and dynamic port migration are not yet implemented. Consumers create their own concrete assets via normal Unity authoring APIs.

@@ -20,7 +20,7 @@ namespace Lumerith.GroupGraph.Editor
 
         public static string CopyGraph(GraphDocument document, IEnumerable<string> ids)
         {
-            if (document == null) return null;
+            if (document == null || ManagedReferenceSafety.HasMissing(document)) return null;
             var selected = new HashSet<string>(ids);
             var nodes = document.Nodes.Where(node => node != null && selected.Contains(node.Id)).ToList();
             if (nodes.Count == 0 || nodes.Select(node => node.Id).Distinct().Count() != nodes.Count) return null;
@@ -48,7 +48,7 @@ namespace Lumerith.GroupGraph.Editor
 
         public static IReadOnlyList<string> PasteGraph(string token, GraphDocument document, Type nodeBaseType, Func<NodeData, string, NodeData, bool> canConnect)
         {
-            if (document == null || !CanPasteGraph(token, nodeBaseType) || document.Nodes.Any(node => node == null)) return Array.Empty<string>();
+            if (document == null || ManagedReferenceSafety.HasMissing(document) || !CanPasteGraph(token, nodeBaseType) || document.Nodes.Any(node => node == null)) return Array.Empty<string>();
             var clone = UnityEngine.Object.Instantiate(_graph);
             clone.hideFlags = HideFlags.HideAndDontSave;
             try
@@ -115,7 +115,7 @@ namespace Lumerith.GroupGraph.Editor
 
         public static string PasteEntry(string token, GroupDocument document, Type entryBaseType, int index)
         {
-            if (document == null || !CanPasteEntry(token, entryBaseType) || index < 0 || index > document.Entries.Count || document.Entries.Any(entry => entry == null)) return null;
+            if (document == null || ManagedReferenceSafety.HasMissing(document) || !CanPasteEntry(token, entryBaseType) || index < 0 || index > document.Entries.Count || document.Entries.Any(entry => entry == null)) return null;
             var clone = UnityEngine.Object.Instantiate(_entry);
             clone.hideFlags = HideFlags.HideAndDontSave;
             try

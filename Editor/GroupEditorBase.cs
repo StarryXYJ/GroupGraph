@@ -45,8 +45,10 @@ namespace Lumerith.GroupGraph.Editor
             if (_document == null) { EditorGUILayout.HelpBox("Open a group asset in the Project window.", MessageType.Info); return; }
             EnsureList();
             _serialized.Update();
-            bool missing = _document.Entries.Any(entry => entry == null);
-            if (missing) EditorGUILayout.HelpBox("A managed entry type is missing. Editing is disabled to preserve its data.", MessageType.Error);
+            bool missingTypes = ManagedReferenceSafety.HasMissing(_document);
+            bool missing = missingTypes || _document.Entries.Any(entry => entry == null);
+            if (missingTypes) EditorGUILayout.HelpBox(ManagedReferenceSafety.Describe(_document), MessageType.Error);
+            else if (missing) EditorGUILayout.HelpBox("A managed entry is missing. Editing is disabled to preserve its data.", MessageType.Error);
             HandleClipboard(missing);
             HandleShortcut(missing);
             using (new EditorGUI.DisabledScope(missing))
@@ -197,7 +199,7 @@ namespace Lumerith.GroupGraph.Editor
             }
             _entrySearch.ConfigureEntries(TypeDiscovery.ConcreteTypes(EntryBaseType).Where(type => typeof(EntryData).IsAssignableFrom(type)), type =>
             {
-                if (_document != document || document == null || document.Entries.Any(entry => entry == null)) return;
+                if (_document != document || document == null || ManagedReferenceSafety.HasMissing(document) || document.Entries.Any(entry => entry == null)) return;
                 int index = document.Entries.Count;
                 if (anchorId != null)
                 {

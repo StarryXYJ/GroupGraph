@@ -51,7 +51,10 @@ namespace Lumerith.GroupGraph.Editor
             {
                 if (_document == null) EditorGUILayout.HelpBox("Open a graph asset in the Project window.", MessageType.Info);
                 if (_document != null)
+                {
+                    if (ManagedReferenceSafety.HasMissing(_document)) EditorGUILayout.HelpBox(ManagedReferenceSafety.Describe(_document), MessageType.Error);
                     foreach (var issue in GraphValidation.Validate(_document)) EditorGUILayout.HelpBox(issue.Message, MessageType.Warning);
+                }
             });
             rootVisualElement.Add(toolbar);
             var split = new TwoPaneSplitView(1, 270, TwoPaneSplitViewOrientation.Horizontal) { style = { flexGrow = 1 } };
@@ -63,7 +66,7 @@ namespace Lumerith.GroupGraph.Editor
             Rebuild();
         }
 
-        private bool HasMissingNodes() => GraphValidation.Validate(_document).Any(issue => issue.Code == "node.missing" || issue.Code == "node.id.empty" || issue.Code == "node.id.duplicate");
+        private bool HasMissingNodes() => ManagedReferenceSafety.HasMissing(_document) || GraphValidation.Validate(_document).Any(issue => issue.Code == "node.missing" || issue.Code == "node.id.empty" || issue.Code == "node.id.duplicate");
 
         private void DrawInspector()
         {

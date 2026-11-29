@@ -1,15 +1,20 @@
 using System;
 using System.Linq;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.Scripting.APIUpdating;
 using Lumerith.GroupGraph.Editor;
 
 namespace Lumerith.GroupGraph.Tests
 {
     [Serializable] public abstract class TestNodeBase : NodeData { }
-    [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; }
+    [Serializable] public sealed class TestPayload { public int Value = 314; }
+    [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; [SerializeReference] public TestPayload Payload; }
+    [Serializable, MovedFrom(true, "Lumerith.GroupGraph.Tests", "Lumerith.GroupGraph.Tests", "LegacyMovedNode")]
+    public sealed class RenamedNode : TestNodeBase { public int Value = 42; }
     [Serializable] public sealed class InvalidPortsNode : TestNodeBase { public override System.Collections.Generic.IEnumerable<string> OutputPorts => new[] { "", "next", "next" }; }
     [Serializable] public sealed class DynamicPortNode : TestNodeBase
     {
@@ -33,7 +38,7 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public abstract class OtherNodeBase : NodeData { }
     [Serializable] public sealed class OtherNode : OtherNodeBase { }
     [Serializable] public abstract class TestEntryBase : EntryData { }
-    [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; }
+    [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; [SerializeReference] public TestPayload Payload; }
     [Serializable] public sealed class ReferenceEntry : TestEntryBase, ICopyReferenceRemapper
     {
         public string ReferenceId;
@@ -480,6 +485,63 @@ namespace Lumerith.GroupGraph.Tests
             Assert.AreEqual(new Vector2(10, 20), loadedGraph.Nodes[0].Position);
             Assert.AreEqual(second.Id, loadedGraph.Edges[0].TargetId);
             Assert.AreEqual("example", ((TestEntry)loadedGroup.Entries[0]).Text);
+        }
+
+        [Test]
+        public void MovedFromRestoresPreviouslySerializedNodeType()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            graph.AddNode(new RenamedNode { Value = 77 });
+            AssetDatabase.CreateAsset(graph, _graphPath);
+            AssetDatabase.SaveAssets();
+            var yaml = File.ReadAllText(_graphPath);
+            StringAssert.Contains("class: RenamedNode", yaml);
+            File.WriteAllText(_graphPath, yaml.Replace("class: RenamedNode", "class: LegacyMovedNode"));
+            AssetDatabase.ImportAsset(_graphPath, ImportAssetOptions.ForceUpdate);
+            var loaded = AssetDatabase.LoadAssetAtPath<TestGraph>(_graphPath);
+            Assert.IsFalse(SerializationUtility.HasManagedReferencesWithMissingTypes(loaded));
+            Assert.IsInstanceOf<RenamedNode>(loaded.Nodes[0]);
+            Assert.AreEqual(77, ((RenamedNode)loaded.Nodes[0]).Value);
+        }
+
+        [Test]
+        public void MissingNestedTypesBlockGraphAndGroupEditingWithoutLosingData()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            graph.AddNode(new TestNode { Payload = new TestPayload { Value = 123 } });
+            group.AddEntry(new TestEntry { Payload = new TestPayload { Value = 456 } });
+            AssetDatabase.CreateAsset(graph, _graphPath);
+            AssetDatabase.CreateAsset(group, _groupPath);
+            AssetDatabase.SaveAssets();
+            var graphYaml = File.ReadAllText(_graphPath);
+            var groupYaml = File.ReadAllText(_groupPath);
+            StringAssert.Contains("class: TestPayload", graphYaml);
+            StringAssert.Contains("class: TestPayload", groupYaml);
+            File.WriteAllText(_graphPath, graphYaml.Replace("class: TestPayload", "class: UnknownPayload"));
+            File.WriteAllText(_groupPath, groupYaml.Replace("class: TestPayload", "class: UnknownPayload"));
+            AssetDatabase.ImportAsset(_graphPath, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(_groupPath, ImportAssetOptions.ForceUpdate);
+            var loadedGraph = AssetDatabase.LoadAssetAtPath<TestGraph>(_graphPath);
+            var loadedGroup = AssetDatabase.LoadAssetAtPath<TestGroup>(_groupPath);
+            Assert.NotNull(loadedGraph.Nodes[0]);
+            Assert.NotNull(loadedGroup.Entries[0]);
+            Assert.IsTrue(SerializationUtility.HasManagedReferencesWithMissingTypes(loadedGraph));
+            Assert.IsTrue(SerializationUtility.HasManagedReferencesWithMissingTypes(loadedGroup));
+            var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
+            Assert.IsNull(clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { loadedGraph, new[] { loadedGraph.Nodes[0].Id } }));
+            var graphWindow = DocumentEditorOpening.Open(loadedGraph, typeof(TestGraphWindow));
+            var groupWindow = DocumentEditorOpening.Open(loadedGroup, typeof(TestGroupWindow));
+            try
+            {
+                var guard = typeof(GraphEditorBase).GetMethod("HasMissingNodes", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                Assert.IsTrue((bool)guard.Invoke(graphWindow, null));
+                Assert.IsFalse(EditorUtility.IsDirty(loadedGraph));
+                Assert.IsFalse(EditorUtility.IsDirty(loadedGroup));
+                StringAssert.Contains("Value: 123", File.ReadAllText(_graphPath));
+                StringAssert.Contains("Value: 456", File.ReadAllText(_groupPath));
+            }
+            finally { graphWindow.Close(); groupWindow.Close(); }
         }
 
         [Test]
