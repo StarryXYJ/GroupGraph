@@ -11,6 +11,11 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public abstract class TestNodeBase : NodeData { }
     [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; }
     [Serializable] public sealed class InvalidPortsNode : TestNodeBase { public override System.Collections.Generic.IEnumerable<string> OutputPorts => new[] { "", "next", "next" }; }
+    [Serializable] public sealed class DynamicPortNode : TestNodeBase
+    {
+        public bool Extra;
+        public override System.Collections.Generic.IEnumerable<string> OutputPorts => Extra ? new[] { "next", "extra" } : new[] { "next" };
+    }
     [Serializable] public sealed class CustomInspectorNode : TestNodeBase { [Header("Settings")] public int Amount = 2; }
     [NodeInspector(typeof(CustomInspectorNode))]
     public sealed class CustomInspectorNodeEditor : NodeInspector { }
@@ -90,6 +95,42 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.NotNull(window);
                 Assert.AreEqual(2, graph.Nodes.Count);
                 Assert.AreEqual(2, graph.Edges.Count);
+            }
+            finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void RefreshNodeKeepsOtherViewsAndSelectionAndUpdatesPorts()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            EditorWindow window = null;
+            try
+            {
+                var first = new DynamicPortNode();
+                var second = new TestNode();
+                graph.AddNode(first);
+                graph.AddNode(second);
+                graph.AddEdge(new GraphEdge(first.Id, "next", second.Id));
+                window = DocumentEditorOpening.Open(graph, typeof(TestGraphWindow));
+                var canvas = window.rootVisualElement.Q<UnityEditor.Experimental.GraphView.GraphView>();
+                var views = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().ToArray();
+                var firstView = views[0];
+                var secondView = views[1];
+                canvas.AddToSelection(firstView);
+                canvas.AddToSelection(secondView);
+                first.Title = "Renamed";
+                var refresh = canvas.GetType().GetMethod("RefreshNode");
+                refresh.Invoke(canvas, new object[] { first.Id });
+                Assert.AreSame(firstView, canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().First());
+                Assert.AreEqual("Renamed", firstView.title);
+                Assert.AreEqual(2, canvas.selection.Count);
+                first.Extra = true;
+                refresh.Invoke(canvas, new object[] { first.Id });
+                var updated = canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Node>().ToArray();
+                Assert.Contains(secondView, updated);
+                Assert.AreEqual(2, canvas.selection.Count);
+                Assert.AreEqual(1, canvas.graphElements.OfType<UnityEditor.Experimental.GraphView.Edge>().Count());
+                Assert.AreEqual(2, updated.First(node => node.title == "Renamed").outputContainer.childCount);
             }
             finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
         }

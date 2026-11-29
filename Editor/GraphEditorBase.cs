@@ -75,7 +75,11 @@ namespace Lumerith.GroupGraph.Editor
             var serialized = new SerializedObject(_document);
             serialized.Update();
             DrawNode(serialized.FindProperty("_nodes").GetArrayElementAtIndex(index));
-            if (serialized.ApplyModifiedProperties()) Rebuild();
+            if (serialized.ApplyModifiedProperties())
+            {
+                _canvas.RefreshNode(_selectedId);
+                Repaint();
+            }
         }
 
         private void Rebuild() { if (_canvas != null) _canvas.Populate(_document); Repaint(); }
@@ -120,27 +124,63 @@ namespace Lumerith.GroupGraph.Editor
 
             public void Populate(GraphDocument graph)
             {
+                var selectedNodes = _graph == graph ? new HashSet<string>(selection.OfType<NodeView>().Select(node => node.Data.Id)) : new HashSet<string>();
                 _loading = true;
-                DeleteElements(graphElements.ToList());
-                _graph = graph;
-                if (_graph != null)
+                try
                 {
-                    var nodes = new Dictionary<string, NodeView>();
-                    foreach (var data in _graph.Nodes)
+                    DeleteElements(graphElements.ToList());
+                    _graph = graph;
+                    if (_graph != null)
                     {
-                        if (data == null || string.IsNullOrWhiteSpace(data.Id) || nodes.ContainsKey(data.Id)) continue;
-                        var view = new NodeView(data, _owner);
-                        nodes.Add(data.Id, view);
-                        AddElement(view);
-                    }
-                    foreach (var edge in _graph.Edges)
-                    {
-                        if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) continue;
-                        var view = output.ConnectTo(to.Input);
-                        AddElement(view);
+                        var nodes = new Dictionary<string, NodeView>();
+                        foreach (var data in _graph.Nodes)
+                        {
+                            if (data == null || string.IsNullOrWhiteSpace(data.Id) || nodes.ContainsKey(data.Id)) continue;
+                            var view = new NodeView(data, _owner);
+                            nodes.Add(data.Id, view);
+                            AddElement(view);
+                            if (selectedNodes.Contains(data.Id)) AddToSelection(view);
+                        }
+                        foreach (var edge in _graph.Edges) AddEdgeView(edge, nodes);
                     }
                 }
-                _loading = false;
+                finally { _loading = false; }
+            }
+
+            public void RefreshNode(string id)
+            {
+                if (_graph == null || string.IsNullOrEmpty(id)) return;
+                var data = _graph.Nodes.FirstOrDefault(node => node != null && node.Id == id);
+                var view = graphElements.OfType<NodeView>().FirstOrDefault(node => node.Data.Id == id);
+                if (data == null || view == null) { Populate(_graph); return; }
+                var keys = NodeView.GetOutputKeys(data);
+                if (view.Outputs.Keys.SequenceEqual(keys))
+                {
+                    view.SetData(data);
+                    return;
+                }
+
+                var selected = selection.Contains(view);
+                _loading = true;
+                try
+                {
+                    var incident = edges.ToList().Where(edge => edge.input?.node == view || edge.output?.node == view).Cast<GraphElement>().ToList();
+                    DeleteElements(incident);
+                    DeleteElements(new GraphElement[] { view });
+                    var replacement = new NodeView(data, _owner);
+                    AddElement(replacement);
+                    if (selected) AddToSelection(replacement);
+                    var nodes = graphElements.OfType<NodeView>().GroupBy(node => node.Data.Id).ToDictionary(group => group.Key, group => group.First());
+                    foreach (var edge in _graph.Edges)
+                        if (edge != null && (edge.SourceId == id || edge.TargetId == id)) AddEdgeView(edge, nodes);
+                }
+                finally { _loading = false; }
+            }
+
+            private void AddEdgeView(GraphEdge edge, Dictionary<string, NodeView> nodes)
+            {
+                if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output)) return;
+                AddElement(output.ConnectTo(to.Input));
             }
 
             public override List<Port> GetCompatiblePorts(Port startPort, NodeAdapter nodeAdapter)
@@ -209,42 +249,50 @@ namespace Lumerith.GroupGraph.Editor
 
             private sealed class NodeView : Node
             {
-                public NodeData Data { get; }
+                public NodeData Data { get; private set; }
                 public Port Input { get; }
                 public Dictionary<string, Port> Outputs { get; } = new Dictionary<string, Port>();
                 public NodeView(NodeData data, GraphEditorBase owner)
                 {
-                    Data = data;
-                    title = data.Title;
+                    SetData(data);
                     SetPosition(new Rect(data.Position, new Vector2(200, 150)));
                     Input = InstantiatePort(Orientation.Horizontal, Direction.Input, Port.Capacity.Multi, typeof(bool));
                     Input.portName = "In";
                     inputContainer.Add(Input);
-                    try
+                    foreach (var key in GetOutputKeys(data))
                     {
-                        foreach (var key in data.OutputPorts ?? Array.Empty<string>())
-                        {
-                            if (string.IsNullOrWhiteSpace(key) || Outputs.ContainsKey(key)) continue;
-                            var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
-                            output.portName = key;
-                            output.userData = key;
-                            Outputs.Add(key, output);
-                            outputContainer.Add(output);
-                        }
+                        var output = InstantiatePort(Orientation.Horizontal, Direction.Output, Port.Capacity.Multi, typeof(bool));
+                        output.portName = key;
+                        output.userData = key;
+                        Outputs.Add(key, output);
+                        outputContainer.Add(output);
                     }
-                    catch (Exception) { /* GraphValidation reports the failing node without losing its data. */ }
                     RefreshExpandedState();
                     RefreshPorts();
                     RegisterCallback<MouseDownEvent>(evt =>
                     {
-                        owner._selectedId = data.Id;
+                        owner._selectedId = Data.Id;
                         owner.Repaint();
                         if (evt.button == 0 && evt.clickCount == 2)
                         {
-                            var inspector = NodeInspectorRegistry.Find(data.GetType());
-                            if (inspector == null || !inspector.OnDoubleClick(data, owner._document, owner)) owner.OnNodeOpened(data);
+                            var inspector = NodeInspectorRegistry.Find(Data.GetType());
+                            if (inspector == null || !inspector.OnDoubleClick(Data, owner._document, owner)) owner.OnNodeOpened(Data);
                         }
                     });
+                }
+
+                public void SetData(NodeData data) { Data = data; title = data.Title; }
+
+                public static List<string> GetOutputKeys(NodeData data)
+                {
+                    var result = new List<string>();
+                    try
+                    {
+                        foreach (var key in data.OutputPorts ?? Array.Empty<string>())
+                            if (!string.IsNullOrWhiteSpace(key) && !result.Contains(key)) result.Add(key);
+                    }
+                    catch (Exception) { /* GraphValidation reports the error without losing data. */ }
+                    return result;
                 }
             }
         }
