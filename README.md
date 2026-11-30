@@ -49,6 +49,8 @@ Each session edits a temporary clone. Disposing without committing discards it. 
 
 Slot and window connection predicates can run multiple times and should be side-effect free. The nodes passed to a session policy belong to the draft; a policy that independently reads the window's original `Document` will see the original state, not staged edits. Such graph-wide policies need a draft-aware integration before they can reliably validate multi-step sessions.
 
+An optional [MCP for Unity integration](Integrations~/com.lumerith.groupgraph.mcp/README.md) exposes these editor sessions as a Coplay MCP custom tool. It is installed separately and does not add MCP dependencies to the core package.
+
 Import the **Independent Editors** sample through Package Manager for two unrelated concrete document types and windows. Create their assets using `Assets > Create > Lumerith > Group Graph Sample`, then double-click either asset. Right-click the graph canvas and choose `Create Node`, or press Space. The graph and the list do not reference each other. Reopening an asset focuses its existing window; different assets have independent windows.
 
 For an independent linear list, derive from `GroupDocument`, define a business-specific `EntryData` family, and derive a window from `GroupEditorBase` with `EntryBaseType` and `DocumentType`. Annotate that window with `[DocumentEditor(typeof(YourGroupDocument))]`. `DocumentEditorOpening.Open` is also available for explicit opening. Drawers can be customized by overriding `DrawNode` or `DrawEntry`.

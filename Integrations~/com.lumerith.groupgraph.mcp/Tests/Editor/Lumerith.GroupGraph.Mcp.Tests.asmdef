@@ -1,0 +1,9 @@
+{
+  "name": "Lumerith.GroupGraph.Mcp.Tests",
+  "references": ["Lumerith.GroupGraph", "Lumerith.GroupGraph.Editor", "Lumerith.GroupGraph.Mcp.Editor", "MCPForUnity.Editor"],
+  "includePlatforms": ["Editor"],
+  "overrideReferences": true,
+  "precompiledReferences": ["nunit.framework.dll", "Newtonsoft.Json.dll"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}

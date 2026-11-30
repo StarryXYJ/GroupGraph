@@ -1,0 +1,6 @@
+{
+  "name": "Lumerith.GroupGraph.Mcp.Editor",
+  "rootNamespace": "Lumerith.GroupGraph.Mcp.Editor",
+  "references": ["Lumerith.GroupGraph", "Lumerith.GroupGraph.Editor", "MCPForUnity.Editor"],
+  "includePlatforms": ["Editor"]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "com.lumerith.groupgraph.mcp",
+  "version": "0.1.0",
+  "displayName": "GroupGraph MCP for Unity Integration",
+  "description": "Optional Coplay MCP for Unity tools for editing GroupGraph documents.",
+  "unity": "2022.3",
+  "license": "MIT",
+  "dependencies": {
+    "com.lumerith.groupgraph": "0.1.0",
+    "com.coplaydev.unity-mcp": "10.3.0",
+    "com.unity.nuget.newtonsoft-json": "3.0.2"
+  },
+  "author": { "name": "Lumerith" }
+}
