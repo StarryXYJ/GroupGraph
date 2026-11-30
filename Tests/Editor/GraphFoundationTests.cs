@@ -272,13 +272,13 @@ namespace Lumerith.GroupGraph.Tests
                 source.AddEdge(new GraphEdge(a.Id, "out", b.Id, "second"));
                 var clipboard = typeof(GraphEditorBase).Assembly.GetType("Lumerith.GroupGraph.Editor.DocumentClipboard");
                 var token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { a.Id, b.Id } });
-                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null });
+                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null, null });
                 Assert.AreEqual("second", destination.Edges.Single().TargetPort);
                 Assert.AreNotEqual(a.Id, destination.Edges.Single().SourceId);
                 b.Extra = false;
                 token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { a.Id, b.Id } });
                 UnityEngine.TestTools.LogAssert.Expect(LogType.Warning, "Copied connections are incompatible with the destination graph; paste was cancelled.");
-                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null });
+                clipboard.GetMethod("PasteGraph").Invoke(null, new object[] { token, destination, typeof(TestNodeBase), null, null });
                 Assert.AreEqual(2, destination.Nodes.Count);
                 Assert.AreEqual(1, destination.Edges.Count);
             }
@@ -721,7 +721,7 @@ namespace Lumerith.GroupGraph.Tests
                 var token = (string)clipboard.GetMethod("CopyGraph").Invoke(null, new object[] { source, new[] { first.Id, second.Id } });
                 first.Value = 999;
                 var paste = clipboard.GetMethod("PasteGraph");
-                var pastedIds = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                var pastedIds = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null, null });
                 Assert.AreEqual(2, target.Nodes.Count);
                 Assert.AreEqual(1, target.Edges.Count);
                 Assert.AreNotEqual(first.Id, pastedIds[0]);
@@ -730,7 +730,7 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.AreSame(asset, ((TestNode)target.Nodes[0]).Reference);
                 Assert.AreEqual(pastedIds[0], target.Edges[0].SourceId);
                 Assert.AreEqual(pastedIds[1], target.Edges[0].TargetId);
-                var again = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                var again = (System.Collections.Generic.IReadOnlyList<string>)paste.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null, null });
                 Assert.AreNotEqual(pastedIds[0], again[0]);
                 Assert.AreNotEqual(target.Nodes[0].Position, target.Nodes[2].Position);
                 Undo.FlushUndoRecordObjects();
@@ -763,13 +763,13 @@ namespace Lumerith.GroupGraph.Tests
                 var copyGraph = clipboard.GetMethod("CopyGraph");
                 var pasteGraph = clipboard.GetMethod("PasteGraph");
                 var token = (string)copyGraph.Invoke(null, new object[] { source, new[] { first.Id, second.Id } });
-                var ids = (System.Collections.Generic.IReadOnlyList<string>)pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null });
+                var ids = (System.Collections.Generic.IReadOnlyList<string>)pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null, null });
                 Assert.AreEqual(ids[1], ((ReferenceNode)target.Nodes[0]).TargetId);
                 Assert.AreEqual("external", ((ReferenceNode)target.Nodes[1]).TargetId);
                 Assert.AreEqual(second.Id, first.TargetId);
                 first.Fail = true;
                 token = (string)copyGraph.Invoke(null, new object[] { source, new[] { first.Id } });
-                Assert.Throws<System.Reflection.TargetInvocationException>(() => pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null }));
+                Assert.Throws<System.Reflection.TargetInvocationException>(() => pasteGraph.Invoke(null, new object[] { token, target, typeof(TestNodeBase), null, null }));
                 Assert.AreEqual(2, target.Nodes.Count);
                 var entry = new ReferenceEntry();
                 entry.ReferenceId = entry.Id;

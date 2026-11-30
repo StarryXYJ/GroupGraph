@@ -8,7 +8,6 @@ namespace Lumerith.GroupGraph
     {
         public string Name { get; }
         public string Category { get; }
-        public bool Hidden { get; set; }
         public NodeMenuAttribute(string name, string category = "")
         {
             Name = name;

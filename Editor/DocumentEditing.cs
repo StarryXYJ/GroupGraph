@@ -192,12 +192,22 @@ namespace Lumerith.GroupGraph.Editor
     {
         private readonly Type _nodeFamily;
         private readonly Func<NodeData, string, NodeData, bool> _policy;
-        public GraphEditSession(GraphDocument document, Type nodeFamily, Func<NodeData, string, NodeData, bool> policy = null) : base(document)
+        private readonly Func<Type, bool> _canCreateNode;
+
+        public GraphEditSession(GraphDocument document, Type nodeFamily, Func<NodeData, string, NodeData, bool> policy = null)
+            : this(document, nodeFamily, policy, null) { }
+
+        public GraphEditSession(GraphDocument document, Type nodeFamily, Func<NodeData, string, NodeData, bool> policy, Func<Type, bool> canCreateNode)
+            : base(document)
         {
             if (nodeFamily == null || !typeof(NodeData).IsAssignableFrom(nodeFamily)) { Dispose(); throw new ArgumentException("Expected a NodeData family.", nameof(nodeFamily)); }
-            _nodeFamily = nodeFamily; _policy = policy;
+            _nodeFamily = nodeFamily;
+            _policy = policy;
+            _canCreateNode = canCreateNode;
         }
-        public IReadOnlyList<Type> AvailableTypes => TypeDiscovery.ConcreteTypes(_nodeFamily);
+        public IReadOnlyList<Type> AvailableTypes => _canCreateNode == null
+            ? TypeDiscovery.ConcreteTypes(_nodeFamily)
+            : TypeDiscovery.ConcreteTypes(_nodeFamily).Where(_canCreateNode).ToArray();
         public IReadOnlyList<string> NodeIds => Draft.Nodes.Select(node => node?.Id).ToArray();
         public IReadOnlyList<NodeInfo> Nodes => Draft.Nodes.Where(node => node != null).Select(node => new NodeInfo(node)).ToArray();
         public IReadOnlyList<GraphEdge> Edges => Draft.Edges.Where(edge => edge != null).ToArray();
@@ -215,7 +225,8 @@ namespace Lumerith.GroupGraph.Editor
         { var serialized = new SerializedObject(Draft); serialized.Update(); SetField(Item(serialized, id), field, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
         public string AddNode(Type type, Vector2 position, string title = null)
         {
-            if (!AvailableTypes.Contains(type)) throw new ArgumentException("Node type is not in the configured family.", nameof(type));
+            if (!TypeDiscovery.ConcreteTypes(_nodeFamily).Contains(type)) throw new ArgumentException("Node type is not in the configured family.", nameof(type));
+            if (_canCreateNode != null && !_canCreateNode(type)) throw new InvalidOperationException($"Node type '{type.Name}' cannot be created.");
             var node = (NodeData)Activator.CreateInstance(type); node.Title = title ?? type.Name; node.Position = position; Draft.AddNode(node); return node.Id;
         }
         public void RenameNode(string id, string title) { Draft.Nodes[Index(id)].Title = title ?? throw new ArgumentNullException(nameof(title)); }

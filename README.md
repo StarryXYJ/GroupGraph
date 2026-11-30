@@ -8,6 +8,8 @@ MIT, copyright 2026 Lumerith. See [LICENSE](LICENSE). The license applies to thi
 
 Create a graph by deriving a ScriptableObject from `GraphDocument` and serializable node types from a business-specific `NodeData` base. Derive an `EditorWindow` from `GraphEditorBase`, override `NodeBaseType` and `DocumentType`, and annotate the window with `[DocumentEditor(typeof(YourDocument))]`. Double-clicking a matching asset opens its own window. Override `InputSlots` and `OutputSlots` to define ports, and optionally use the editor's `CanConnect` for additional graph-wide rules.
 
+Override `GraphEditorBase.CanCreateNode` to filter node types in both pickers, clipboard paste, and sessions started through the window. Override `CanCopyNode` to control which existing nodes can be copied. These rules are scoped to the window. Override `GraphDocument.CanRemoveNode` to protect specific nodes in the canvas, edit sessions, and document API. Each hook allows the operation by default.
+
 ### Slot design
 
 Nodes expose input and output `Slot` definitions at runtime. A definition has a stable ID, display name, exclusive capacity and an optional connection predicate; subclasses can override `Slot.CanConnect`. Fixed definitions can be static and shared, while dynamic definitions can be derived from node parameters. Both slot rules and the optional graph editor policy must accept a connection. The graph stores only node IDs and both slot IDs, never slot definitions or delegates. An exclusive slot replaces its existing connection when a new connection succeeds. Missing dynamic slots are reported without removing saved edges. Old edges without an input ID resolve to the default `in` input; the old `OutputPorts` override remains supported. Slot IDs must stay stable across reorder and rename. Search offers each compatible node and slot pair separately.
@@ -31,7 +33,7 @@ For shared static definitions the predicate receives the owning node as an argum
 
 ### Editor integration API
 
-`GraphEditSession` and `GroupEditSession` are Editor-only, transport-independent APIs for integrations and batch editing. Prefer `window.BeginEdit()` when an editor window is available: it supplies that window's node/entry family and, for graphs, its connection policy. Alternatively construct a session with a document, family and optional graph policy. `TypeDiscovery` returns eligible concrete types; session `Nodes`/`Entries`, graph `Edges`/`Issues`, `Fields` and `GetField` expose the draft, and `PreviewJson()` provides a Unity serialized preview. These are C# APIs, not an MCP server or a stable cross-project wire format.
+`GraphEditSession` and `GroupEditSession` are Editor-only, transport-independent APIs for integrations and batch editing. Prefer `window.BeginEdit()` when an editor window is available. It supplies the node or entry family and, for graphs, the window's creation and connection policies. A standalone graph session can receive those policies explicitly. `TypeDiscovery` returns eligible concrete types, and a session's `AvailableTypes` reflects its own creation policy. Session `Nodes`/`Entries`, graph `Edges`/`Issues`, `Fields` and `GetField` expose the draft, and `PreviewJson()` provides a Unity serialized preview. These are C# APIs, not an MCP server or a stable cross-project wire format.
 
 ```csharp
 using (var edit = graphWindow.BeginEdit())

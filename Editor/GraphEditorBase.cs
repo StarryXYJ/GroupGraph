@@ -8,7 +8,7 @@ using UnityEngine.UIElements;
 
 namespace Lumerith.GroupGraph.Editor
 {
-    // Business windows supply a document, node family and optional connection policy.
+    // Business windows supply a document, node family and optional editing policies.
     public abstract class GraphEditorBase : EditorWindow
     {
         [SerializeField] private GraphDocument _document;
@@ -19,6 +19,8 @@ namespace Lumerith.GroupGraph.Editor
         private int _observedDirtyCount = -1;
         protected abstract Type NodeBaseType { get; }
         protected virtual Type DocumentType => typeof(GraphDocument);
+        protected virtual bool CanCreateNode(Type nodeType) => true;
+        protected virtual bool CanCopyNode(NodeData node) => true;
         protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
         protected virtual void OnNodeOpened(NodeData node) { }
         protected virtual void DrawNode(SerializedProperty node)
@@ -30,7 +32,10 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
-        public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect);
+        public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect, CanCreateNode);
+
+        private IEnumerable<Type> CreatableNodeTypes() => TypeDiscovery.ConcreteTypes(NodeBaseType)
+            .Where(type => typeof(NodeData).IsAssignableFrom(type) && CanCreateNode(type));
         public void OpenDocument(GraphDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected graph document type.", nameof(document));
@@ -140,12 +145,14 @@ namespace Lumerith.GroupGraph.Editor
                 graphViewChanged = Changed;
                 nodeCreationRequest = request => ShowNodeMenu(request.screenMousePosition);
                 serializeGraphElements = elements => _graph == null || _owner.HasMissingNodes()
-                    ? null : DocumentClipboard.CopyGraph(_graph, elements.OfType<NodeView>().Select(node => node.Data.Id));
-                canPasteSerializedData = data => _graph != null && !_owner.HasMissingNodes() && DocumentClipboard.CanPasteGraph(data, _owner.NodeBaseType);
+                    ? null : DocumentClipboard.CopyGraph(_graph, elements.OfType<NodeView>()
+                        .Where(node => _owner.CanCopyNode(node.Data)).Select(node => node.Data.Id));
+                canPasteSerializedData = data => _graph != null && !_owner.HasMissingNodes() &&
+                    DocumentClipboard.CanPasteGraph(data, _owner.NodeBaseType, _owner.CanCreateNode);
                 unserializeAndPaste = (operation, data) =>
                 {
                     if (_graph == null || _owner.HasMissingNodes()) return;
-                    var pasted = DocumentClipboard.PasteGraph(data, _graph, _owner.NodeBaseType, _owner.CanConnect);
+                    var pasted = DocumentClipboard.PasteGraph(data, _graph, _owner.NodeBaseType, _owner.CanConnect, _owner.CanCreateNode);
                     if (pasted.Count == 0) return;
                     _owner.Rebuild();
                     ClearSelection();
@@ -284,7 +291,7 @@ namespace Lumerith.GroupGraph.Editor
             private List<ConnectionCandidate> ConnectedCandidates(NodeData origin, string originPort, Direction direction)
             {
                 var candidates = new List<ConnectionCandidate>();
-                foreach (var type in TypeDiscovery.ConcreteTypes(_owner.NodeBaseType).Where(type => typeof(NodeData).IsAssignableFrom(type)))
+                foreach (var type in _owner.CreatableNodeTypes())
                 {
                     try
                     {
@@ -320,7 +327,7 @@ namespace Lumerith.GroupGraph.Editor
                 {
                     if (_graph != document || _graph == null || _owner.HasMissingNodes()) return;
                     var origin = _graph.Nodes.FirstOrDefault(node => node != null && node.Id == originId);
-                    if (origin == null || !(selected is ConnectionCandidate candidate)) return;
+                    if (origin == null || !(selected is ConnectionCandidate candidate) || !_owner.CanCreateNode(candidate.Node.GetType())) return;
                     var from = direction == Direction.Output ? origin : candidate.Node;
                     var to = direction == Direction.Output ? candidate.Node : origin;
                     var output = direction == Direction.Output ? (string)port.userData : candidate.Port;
@@ -339,6 +346,7 @@ namespace Lumerith.GroupGraph.Editor
 
             private void AddNode(Type nodeType, Vector2 position)
             {
+                if (!_owner.CanCreateNode(nodeType)) return;
                 var node = (NodeData)Activator.CreateInstance(nodeType);
                 node.Title = nodeType.Name;
                 node.Position = position;
@@ -357,7 +365,7 @@ namespace Lumerith.GroupGraph.Editor
                     _owner._nodeSearch.hideFlags = HideFlags.HideAndDontSave;
                 }
                 _owner._nodeSearch.Configure(
-                    TypeDiscovery.ConcreteTypes(_owner.NodeBaseType).Where(type => typeof(NodeData).IsAssignableFrom(type)),
+                    _owner.CreatableNodeTypes(),
                     nodeType => { if (_graph == document && _graph != null && !_owner.HasMissingNodes()) AddNode(nodeType, position); });
                 SearchWindow.Open(new SearchWindowContext(screenPosition), _owner._nodeSearch);
             }
@@ -450,7 +458,7 @@ namespace Lumerith.GroupGraph.Editor
                     Data = data;
                     title = data.Title;
                     capabilities = _owner.Document.CanRemoveNode(data) ? capabilities | Capabilities.Deletable : capabilities & ~Capabilities.Deletable;
-                    capabilities = TypeDiscovery.IsCreatableNode(data.GetType()) ? capabilities | Capabilities.Copiable : capabilities & ~Capabilities.Copiable;
+                    capabilities = _owner.CanCopyNode(data) ? capabilities | Capabilities.Copiable : capabilities & ~Capabilities.Copiable;
                 }
 
                 public static List<Slot> GetSlots(NodeData data, bool input)
