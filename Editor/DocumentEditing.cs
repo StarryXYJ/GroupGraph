@@ -220,7 +220,12 @@ namespace Lumerith.GroupGraph.Editor
         }
         public void RenameNode(string id, string title) { Draft.Nodes[Index(id)].Title = title ?? throw new ArgumentNullException(nameof(title)); }
         public void MoveNode(string id, Vector2 position) { Draft.Nodes[Index(id)].Position = position; }
-        public void RemoveNode(string id) { Index(id); Draft.RemoveNode(id); }
+        public void RemoveNode(string id)
+        {
+            var node = Draft.Nodes[Index(id)];
+            if (!Draft.CanRemoveNode(node)) throw new InvalidOperationException($"Node '{node.Title}' cannot be deleted.");
+            Draft.RemoveNode(id);
+        }
         public void Disconnect(string sourceId, string outputId, string targetId, string inputId)
         { Index(sourceId); Index(targetId); Draft.RemoveEdge(sourceId, outputId, targetId, inputId); }
         public void Connect(string sourceId, string outputId, string targetId, string inputId)

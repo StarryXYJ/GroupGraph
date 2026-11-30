@@ -381,15 +381,19 @@ namespace Lumerith.GroupGraph.Editor
                 }
                 if (change.elementsToRemove != null)
                 {
+                    change.elementsToRemove.RemoveAll(element => element is NodeView node && !_graph.CanRemoveNode(node.Data));
                     var elements = change.elementsToRemove.ToArray();
-                    _owner.Mutate("Delete Graph Elements", () =>
+                    if (elements.Length != 0)
                     {
-                        foreach (var edge in elements.OfType<Edge>())
-                            _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id, (string)edge.input.userData);
-                        foreach (var node in elements.OfType<NodeView>()) _graph.RemoveNode(node.Data.Id);
-                    });
-                    if (_owner._nodeInspectors != null)
-                        _owner._nodeInspectors.Retain(_graph.Nodes.Where(node => node != null).Select(node => new KeyValuePair<string, Type>(node.Id, node.GetType())));
+                        _owner.Mutate("Delete Graph Elements", () =>
+                        {
+                            foreach (var edge in elements.OfType<Edge>())
+                                _graph.RemoveEdge(((NodeView)edge.output.node).Data.Id, (string)edge.output.userData, ((NodeView)edge.input.node).Data.Id, (string)edge.input.userData);
+                            foreach (var node in elements.OfType<NodeView>()) _graph.RemoveNode(node.Data.Id);
+                        });
+                        if (_owner._nodeInspectors != null)
+                            _owner._nodeInspectors.Retain(_graph.Nodes.Where(node => node != null).Select(node => new KeyValuePair<string, Type>(node.Id, node.GetType())));
+                    }
                 }
                 if (change.movedElements != null)
                 {
@@ -401,11 +405,14 @@ namespace Lumerith.GroupGraph.Editor
 
             private sealed class NodeView : Node
             {
+                private readonly GraphEditorBase _owner;
+
                 public NodeData Data { get; private set; }
                 public Dictionary<string, Port> Inputs { get; } = new Dictionary<string, Port>();
                 public Dictionary<string, Port> Outputs { get; } = new Dictionary<string, Port>();
                 public NodeView(NodeData data, GraphEditorBase owner, IEdgeConnectorListener edgeConnector)
                 {
+                    _owner = owner;
                     SetData(data);
                     SetPosition(new Rect(data.Position, new Vector2(200, 150)));
                     foreach (var slot in GetSlots(data, true))
@@ -438,7 +445,13 @@ namespace Lumerith.GroupGraph.Editor
                     });
                 }
 
-                public void SetData(NodeData data) { Data = data; title = data.Title; }
+                public void SetData(NodeData data)
+                {
+                    Data = data;
+                    title = data.Title;
+                    capabilities = _owner.Document.CanRemoveNode(data) ? capabilities | Capabilities.Deletable : capabilities & ~Capabilities.Deletable;
+                    capabilities = TypeDiscovery.IsCreatableNode(data.GetType()) ? capabilities | Capabilities.Copiable : capabilities & ~Capabilities.Copiable;
+                }
 
                 public static List<Slot> GetSlots(NodeData data, bool input)
                 {

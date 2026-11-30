@@ -22,8 +22,9 @@ namespace Lumerith.GroupGraph.Editor
         {
             if (document == null || ManagedReferenceSafety.HasMissing(document)) return null;
             var selected = new HashSet<string>(ids);
-            var nodes = document.Nodes.Where(node => node != null && selected.Contains(node.Id)).ToList();
+            var nodes = document.Nodes.Where(node => node != null && selected.Contains(node.Id) && TypeDiscovery.IsCreatableNode(node.GetType())).ToList();
             if (nodes.Count == 0 || nodes.Select(node => node.Id).Distinct().Count() != nodes.Count) return null;
+            selected.IntersectWith(nodes.Select(node => node.Id));
             var source = ScriptableObject.CreateInstance<GraphClipboardSnapshot>();
             source.hideFlags = HideFlags.HideAndDontSave;
             try
@@ -43,7 +44,7 @@ namespace Lumerith.GroupGraph.Editor
         public static bool CanPasteGraph(string token, Type nodeBaseType)
         {
             return _graph != null && token == _token && nodeBaseType != null && _graph.Nodes.Count != 0 &&
-                _graph.Nodes.All(node => node != null && nodeBaseType.IsInstanceOfType(node));
+                _graph.Nodes.All(node => node != null && nodeBaseType.IsInstanceOfType(node) && TypeDiscovery.IsCreatableNode(node.GetType()));
         }
 
         public static IReadOnlyList<string> PasteGraph(string token, GraphDocument document, Type nodeBaseType, Func<NodeData, string, NodeData, bool> canConnect)

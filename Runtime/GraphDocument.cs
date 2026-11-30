@@ -99,8 +99,11 @@ namespace Lumerith.GroupGraph
                 throw new ArgumentException("Node ID must be nonempty and unique.", nameof(node));
             _nodes.Add(node);
         }
+        public virtual bool CanRemoveNode(NodeData node) => true;
         public void RemoveNode(string id)
         {
+            var existing = _nodes.Find(node => node != null && node.Id == id);
+            if (existing != null && !CanRemoveNode(existing)) return;
             _nodes.RemoveAll(node => node != null && node.Id == id);
             _edges.RemoveAll(edge => edge != null && (edge.SourceId == id || edge.TargetId == id));
         }
