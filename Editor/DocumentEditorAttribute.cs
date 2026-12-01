@@ -16,9 +16,15 @@ namespace Lumerith.GroupGraph.Editor
     public static class DocumentEditorOpening
     {
         [OnOpenAsset]
+#if UNITY_6000_3_OR_NEWER
+        private static bool OnOpenAsset(EntityId instanceId, int line)
+        {
+            var document = EditorUtility.EntityIdToObject(instanceId);
+#else
         private static bool OnOpenAsset(int instanceId, int line)
         {
             var document = EditorUtility.InstanceIDToObject(instanceId);
+#endif
             if (!(document is GraphDocument) && !(document is GroupDocument)) return false;
             var windowTypes = TypeCache.GetTypesWithAttribute<DocumentEditorAttribute>()
                 .Where(type => !type.IsAbstract && typeof(EditorWindow).IsAssignableFrom(type))
