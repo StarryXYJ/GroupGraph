@@ -23,6 +23,7 @@ namespace Lumerith.GroupGraph.Editor
         protected abstract Type EntryBaseType { get; }
         protected virtual Type DocumentType => typeof(GroupDocument);
         protected virtual void OnEntryOpened(EntryData entry) { }
+        protected virtual void DrawEntryDecoration(Rect rect, EntryData entry) { }
 
         public GroupDocument Document => _document;
         public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
@@ -126,6 +127,7 @@ namespace Lumerith.GroupGraph.Editor
                 var nameProperty = _serialized.FindProperty("_entries").GetArrayElementAtIndex(index).FindPropertyRelative("_name");
                 var displayName = string.IsNullOrWhiteSpace(nameProperty.stringValue) ? DefaultEntryName(entry.GetType()) : nameProperty.stringValue;
                 EditorGUI.LabelField(rect, displayName);
+                DrawEntryDecoration(rect, entry);
                 var evt = Event.current;
                 if (evt.type == EventType.ContextClick && rect.Contains(evt.mousePosition))
                 {

@@ -17,6 +17,9 @@ namespace Lumerith.GroupGraph.Editor
         private string _selectedId;
         private InspectorStore<NodeInspector> _nodeInspectors;
         private int _observedDirtyCount = -1;
+        private string _indicatorNodeId;
+        private string _indicatorText;
+        private Color _indicatorColor;
         protected abstract Type NodeBaseType { get; }
         protected virtual Type DocumentType => typeof(GraphDocument);
         protected virtual bool CanCreateNode(Type nodeType) => true;
@@ -32,6 +35,13 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
+        protected void SetNodeIndicator(string nodeId, string text, Color color)
+        {
+            _indicatorNodeId = nodeId;
+            _indicatorText = text;
+            _indicatorColor = color;
+            _canvas?.RefreshIndicators();
+        }
         public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect, CanCreateNode);
 
         private IEnumerable<Type> CreatableNodeTypes() => TypeDiscovery.ConcreteTypes(NodeBaseType)
@@ -186,6 +196,11 @@ namespace Lumerith.GroupGraph.Editor
                     }
                 }
                 finally { _loading = false; }
+            }
+
+            public void RefreshIndicators()
+            {
+                foreach (var node in graphElements.OfType<NodeView>()) node.RefreshIndicator();
             }
 
             public void RefreshNode(string id)
@@ -456,9 +471,17 @@ namespace Lumerith.GroupGraph.Editor
                 public void SetData(NodeData data)
                 {
                     Data = data;
-                    title = data.Title;
+                    RefreshIndicator();
                     capabilities = _owner.Document.CanRemoveNode(data) ? capabilities | Capabilities.Deletable : capabilities & ~Capabilities.Deletable;
                     capabilities = _owner.CanCopyNode(data) ? capabilities | Capabilities.Copiable : capabilities & ~Capabilities.Copiable;
+                }
+
+                public void RefreshIndicator()
+                {
+                    bool active = !string.IsNullOrEmpty(_owner._indicatorText) && Data.Id == _owner._indicatorNodeId;
+                    title = active ? $"{Data.Title}  [{_owner._indicatorText}]" : Data.Title;
+                    titleContainer.style.backgroundColor = active
+                        ? new StyleColor(_owner._indicatorColor) : new StyleColor(StyleKeyword.Null);
                 }
 
                 public static List<Slot> GetSlots(NodeData data, bool input)
