@@ -1,10 +1,13 @@
 using System;
+using System.Collections;
 using System.Linq;
 using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.TestTools;
+using UnityEditor.Experimental.GraphView;
 using UnityEngine.Scripting.APIUpdating;
 using Lumerith.GroupGraph.Editor;
 
@@ -86,6 +89,17 @@ namespace Lumerith.GroupGraph.Tests
         protected override Type NodeBaseType => typeof(TestNodeBase);
         protected override Type DocumentType => typeof(TestGraph);
     }
+    public sealed class StyledGraphWindow : GraphEditorBase
+    {
+        public bool Custom = true;
+        protected override Type NodeBaseType => typeof(TestNodeBase);
+        protected override Type DocumentType => typeof(TestGraph);
+        protected override Color? GetNodeColor(NodeData node) => Custom ? Color.red : (Color?)null;
+        protected override Color? GetSlotColor(NodeData node, Slot slot, bool isInput) => Custom ? Color.green : (Color?)null;
+        protected override Color? GetEdgeColor(NodeData source, Slot output, NodeData target, Slot input) => Custom ? Color.blue : (Color?)null;
+        public void RefreshForTest() => RefreshGraphStyles();
+        public void SetIndicatorForTest(string id, string text, Color color) => SetNodeIndicator(id, text, color);
+    }
     public sealed class TestGroupWindow : GroupEditorBase
     {
         protected override Type EntryBaseType => typeof(TestEntryBase);
@@ -104,6 +118,49 @@ namespace Lumerith.GroupGraph.Tests
     {
         private string _graphPath;
         private string _groupPath;
+
+        [UnityTest]
+        public IEnumerator StylesRefreshWithoutChangingGraphOrSelection()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var first = new TestNode { Title = "First" };
+            var second = new TestNode { Title = "Second" };
+            graph.AddNode(first); graph.AddNode(second);
+            graph.AddEdge(new GraphEdge(first.Id, "next", second.Id));
+            var window = ScriptableObject.CreateInstance<StyledGraphWindow>();
+            window.Show(); window.OpenDocument(graph);
+            try
+            {
+                yield return null;
+                var canvas = window.rootVisualElement.Q<GraphView>();
+                var nodes = canvas.graphElements.OfType<Node>().ToDictionary(node => node.title);
+                var source = nodes["First"];
+                var port = source.outputContainer.Query<Port>().ToList().Single();
+                var edge = canvas.edges.ToList().Single();
+                Assert.AreEqual(Color.red, source.titleContainer.style.backgroundColor.value);
+                Assert.AreEqual(Color.green, port.portColor);
+                Assert.IsTrue(edge.UpdateEdgeControl());
+                Assert.AreEqual(Color.blue, edge.edgeControl.outputColor);
+                Assert.AreEqual(Color.blue, edge.edgeControl.inputColor);
+                canvas.AddToSelection(edge);
+                Assert.AreEqual(edge.selectedColor, edge.edgeControl.outputColor);
+                canvas.RemoveFromSelection(edge);
+                Assert.AreEqual(Color.blue, edge.edgeControl.outputColor);
+                canvas.AddToSelection(source);
+                window.SetIndicatorForTest(first.Id, "Running", Color.yellow);
+                Assert.AreEqual(Color.yellow, source.titleContainer.style.backgroundColor.value);
+                window.SetIndicatorForTest(null, null, Color.clear);
+                Assert.AreEqual(Color.red, source.titleContainer.style.backgroundColor.value);
+                window.Custom = false; window.RefreshForTest();
+                Assert.That(canvas.selection, Does.Contain(source));
+                Assert.AreEqual(StyleKeyword.Null, source.titleContainer.style.backgroundColor.keyword);
+                Assert.AreNotEqual(Color.green, port.portColor);
+                Assert.IsTrue(edge.UpdateEdgeControl());
+                Assert.AreEqual(port.portColor, edge.edgeControl.outputColor);
+                Assert.AreEqual(1, graph.Edges.Count);
+            }
+            finally { window.Close(); UnityEngine.Object.DestroyImmediate(graph); }
+        }
 
         [SetUp]
         public void SetUp()
