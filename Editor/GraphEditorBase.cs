@@ -17,12 +17,22 @@ namespace Lumerith.GroupGraph.Editor
         private string _selectedId;
         private InspectorStore<NodeInspector> _nodeInspectors;
         private int _observedDirtyCount = -1;
+        private string _indicatorNodeId;
+        private string _indicatorText;
+        private Color _indicatorColor;
         protected abstract Type NodeBaseType { get; }
         protected virtual Type DocumentType => typeof(GraphDocument);
         protected virtual bool CanCreateNode(Type nodeType) => true;
         protected virtual bool CanCopyNode(NodeData node) => true;
         protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
         protected virtual void OnNodeOpened(NodeData node) { }
+        protected void SetNodeIndicator(string nodeId, string text, Color color)
+        {
+            _indicatorNodeId = nodeId;
+            _indicatorText = text;
+            _indicatorColor = color;
+            _canvas?.RefreshIndicators();
+        }
         protected virtual void DrawNode(SerializedProperty node)
         {
             var data = node.managedReferenceValue as NodeData;
@@ -218,6 +228,11 @@ namespace Lumerith.GroupGraph.Editor
                         if (edge != null && (edge.SourceId == id || edge.TargetId == id)) AddEdgeView(edge, nodes);
                 }
                 finally { _loading = false; }
+            }
+
+            public void RefreshIndicators()
+            {
+                foreach (var view in graphElements.OfType<NodeView>()) view.RefreshIndicator();
             }
 
             private void AddEdgeView(GraphEdge edge, Dictionary<string, NodeView> nodes)
@@ -422,6 +437,7 @@ namespace Lumerith.GroupGraph.Editor
                 {
                     _owner = owner;
                     SetData(data);
+                    RefreshIndicator();
                     SetPosition(new Rect(data.Position, new Vector2(200, 150)));
                     foreach (var slot in GetSlots(data, true))
                     {
@@ -456,9 +472,16 @@ namespace Lumerith.GroupGraph.Editor
                 public void SetData(NodeData data)
                 {
                     Data = data;
-                    title = data.Title;
+                    RefreshIndicator();
                     capabilities = _owner.Document.CanRemoveNode(data) ? capabilities | Capabilities.Deletable : capabilities & ~Capabilities.Deletable;
                     capabilities = _owner.CanCopyNode(data) ? capabilities | Capabilities.Copiable : capabilities & ~Capabilities.Copiable;
+                }
+
+                public void RefreshIndicator()
+                {
+                    bool show = Data != null && Data.Id == _owner._indicatorNodeId && !string.IsNullOrEmpty(_owner._indicatorText);
+                    title = show ? Data.Title + "  [" + _owner._indicatorText + "]" : Data?.Title;
+                    titleContainer.style.backgroundColor = show ? new StyleColor(_owner._indicatorColor) : new StyleColor(StyleKeyword.Null);
                 }
 
                 public static List<Slot> GetSlots(NodeData data, bool input)

@@ -85,6 +85,7 @@ namespace Lumerith.GroupGraph.Tests
     {
         protected override Type NodeBaseType => typeof(TestNodeBase);
         protected override Type DocumentType => typeof(TestGraph);
+        public void SetIndicator(string id, string label, Color color) => SetNodeIndicator(id, label, color);
     }
     public sealed class TestGroupWindow : GroupEditorBase
     {
@@ -102,6 +103,26 @@ namespace Lumerith.GroupGraph.Tests
 
     public sealed class GraphFoundationTests
     {
+        [Test]
+        public void NodeIndicatorUpdatesAndSurvivesCanvasRebuild()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var window = ScriptableObject.CreateInstance<TestGraphWindow>();
+            try
+            {
+                var node = new TestNode { Title = "Node" };
+                graph.AddNode(node);
+                window.OpenDocument(graph);
+                window.SetIndicator(node.Id, "Running", Color.blue);
+                Assert.That(window.rootVisualElement.Query<UnityEditor.Experimental.GraphView.Node>().ToList().Any(view => view.title == "Node  [Running]"));
+                window.OpenDocument(graph);
+                Assert.That(window.rootVisualElement.Query<UnityEditor.Experimental.GraphView.Node>().ToList().Any(view => view.title == "Node  [Running]"));
+                window.SetIndicator(null, null, Color.clear);
+                Assert.That(window.rootVisualElement.Query<UnityEditor.Experimental.GraphView.Node>().ToList().Any(view => view.title == "Node"));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(window); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
         private string _graphPath;
         private string _groupPath;
 

@@ -24,6 +24,7 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual Type DocumentType => typeof(GroupDocument);
         protected virtual void OnEntryOpened(EntryData entry) { }
         protected virtual string GetEntrySummary(EntryData entry) => null;
+        protected virtual void DrawEntryDecoration(Rect rect, EntryData entry) { }
 
         public GroupDocument Document => _document;
         public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
@@ -143,6 +144,7 @@ namespace Lumerith.GroupGraph.Editor
                 var addRect = new Rect(rect.xMax - 22, rect.y, 22, EditorGUIUtility.singleLineHeight);
                 var labelRect = new Rect(rect.x, rect.y, Mathf.Max(0, rect.width - 24), rect.height);
                 EditorGUI.LabelField(labelRect, new GUIContent(label, label));
+                DrawEntryDecoration(labelRect, entry);
                 if (GUI.Button(addRect, new GUIContent("+", "Insert after"), EditorStyles.miniButton))
                 {
                     _list.index = index;
