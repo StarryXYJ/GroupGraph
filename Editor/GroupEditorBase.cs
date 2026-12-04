@@ -344,6 +344,7 @@ namespace Lumerith.GroupGraph.Editor
                     index = anchor + (after ? 1 : 0);
                 }
                 var entry = (EntryData)Activator.CreateInstance(type);
+                entry.Name = DefaultEntryName(type);
                 Undo.RecordObject(document, "Add Entry");
                 document.InsertEntry(index, entry);
                 EditorUtility.SetDirty(document);
