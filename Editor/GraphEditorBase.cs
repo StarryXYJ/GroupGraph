@@ -39,6 +39,7 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
+        protected void RefreshDocumentView() => Rebuild();
         // Re-evaluate presentation without rebuilding the graph or changing its selection.
         protected void RefreshGraphStyles() => _canvas?.RefreshStyles();
         protected void SetNodeIndicator(string nodeId, string text, Color color)
