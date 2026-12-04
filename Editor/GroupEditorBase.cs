@@ -23,6 +23,7 @@ namespace Lumerith.GroupGraph.Editor
         protected abstract Type EntryBaseType { get; }
         protected virtual Type DocumentType => typeof(GroupDocument);
         protected virtual void OnEntryOpened(EntryData entry) { }
+        protected virtual string GetEntrySummary(EntryData entry) => null;
 
         public GroupDocument Document => _document;
         public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
@@ -71,6 +72,18 @@ namespace Lumerith.GroupGraph.Editor
                 EditorGUILayout.BeginHorizontal();
                 _listPaneWidth = Mathf.Clamp(_listPaneWidth, 160f, Mathf.Max(160f, position.width - 180f));
                 EditorGUILayout.BeginVertical(GUILayout.Width(_listPaneWidth));
+                EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
+                if (GUILayout.Button(new GUIContent("Add", "Add after the selected entry (Space)"), EditorStyles.toolbarButton))
+                {
+                    var id = _list.index >= 0 && _list.index < _document.Entries.Count ? _document.Entries[_list.index].Id : null;
+                    ShowSearch(GUIUtility.GUIToScreenPoint(Event.current.mousePosition), id);
+                }
+                using (new EditorGUI.DisabledScope(_list.index < 0 || _list.index >= _document.Entries.Count))
+                {
+                    if (GUILayout.Button(new GUIContent("↑", "Move up"), EditorStyles.toolbarButton, GUILayout.Width(28))) MoveSelected(-1);
+                    if (GUILayout.Button(new GUIContent("↓", "Move down"), EditorStyles.toolbarButton, GUILayout.Width(28))) MoveSelected(1);
+                }
+                EditorGUILayout.EndHorizontal();
                 _listScroll = EditorGUILayout.BeginScrollView(_listScroll);
                 _list.DoLayoutList();
                 EditorGUILayout.EndScrollView();
@@ -125,7 +138,16 @@ namespace Lumerith.GroupGraph.Editor
                 if (entry == null) { EditorGUI.LabelField(rect, "Missing entry type"); return; }
                 var nameProperty = _serialized.FindProperty("_entries").GetArrayElementAtIndex(index).FindPropertyRelative("_name");
                 var displayName = string.IsNullOrWhiteSpace(nameProperty.stringValue) ? DefaultEntryName(entry.GetType()) : nameProperty.stringValue;
-                EditorGUI.LabelField(rect, displayName);
+                var summary = GetEntrySummary(entry);
+                var label = string.IsNullOrWhiteSpace(summary) ? displayName : displayName + "  ·  " + summary;
+                var addRect = new Rect(rect.xMax - 22, rect.y, 22, EditorGUIUtility.singleLineHeight);
+                var labelRect = new Rect(rect.x, rect.y, Mathf.Max(0, rect.width - 24), rect.height);
+                EditorGUI.LabelField(labelRect, new GUIContent(label, label));
+                if (GUI.Button(addRect, new GUIContent("+", "Insert after"), EditorStyles.miniButton))
+                {
+                    _list.index = index;
+                    ShowSearch(GUIUtility.GUIToScreenPoint(new Vector2(addRect.x, addRect.yMax)), entry.Id);
+                }
                 var evt = Event.current;
                 if (evt.type == EventType.ContextClick && rect.Contains(evt.mousePosition))
                 {
@@ -184,6 +206,19 @@ namespace Lumerith.GroupGraph.Editor
                 GUIUtility.hotControl = 0;
                 evt.Use();
             }
+        }
+
+        private void MoveSelected(int delta)
+        {
+            int from = _list.index;
+            int to = from + delta;
+            if (from < 0 || to < 0 || to >= _document.Entries.Count) return;
+            Undo.RecordObject(_document, "Move Entry");
+            _document.MoveEntry(from, to);
+            EditorUtility.SetDirty(_document);
+            _serialized.Update();
+            _list.index = to;
+            Repaint();
         }
 
         private void HandleShortcut(bool missing)
@@ -307,7 +342,6 @@ namespace Lumerith.GroupGraph.Editor
                     index = anchor + (after ? 1 : 0);
                 }
                 var entry = (EntryData)Activator.CreateInstance(type);
-                entry.Name = DefaultEntryName(type);
                 Undo.RecordObject(document, "Add Entry");
                 document.InsertEntry(index, entry);
                 EditorUtility.SetDirty(document);

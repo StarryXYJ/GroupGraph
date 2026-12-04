@@ -50,18 +50,40 @@ namespace Lumerith.GroupGraph.Editor
                     existing is GroupEditorBase group && group.Document == document)
                 { existing.Show(); existing.Focus(); return existing; }
             }
-            var window = (EditorWindow)ScriptableObject.CreateInstance(editorType);
+            // Unity's public docking API takes window types. Prefer the same
+            // document family, then the other family when it is the first tab.
+            var openWindows = Resources.FindObjectsOfTypeAll<EditorWindow>()
+                .Where(candidate => candidate is GraphEditorBase graph && graph.Document != null ||
+                                    candidate is GroupEditorBase group && group.Document != null)
+                .OrderBy(candidate => candidate == EditorWindow.focusedWindow ? 0 : 1)
+                .ToArray();
+            var dockTypes = openWindows
+                .OrderBy(candidate => (document is GraphDocument) == (candidate is GraphEditorBase) ? 0 : 1)
+                .Select(candidate => candidate.GetType()).Distinct().ToArray();
+            EditorWindow window = null;
             try
             {
+                if (dockTypes.Length == 0)
+                {
+                    window = (EditorWindow)ScriptableObject.CreateInstance(editorType);
+                    window.Show();
+                }
+                else
+                {
+                    var createWindow = typeof(EditorWindow).GetMethods()
+                        .Single(method => method.Name == nameof(EditorWindow.CreateWindow) &&
+                            method.IsGenericMethodDefinition && method.GetParameters().Length == 1 &&
+                            method.GetParameters()[0].ParameterType == typeof(Type[]));
+                    window = (EditorWindow)createWindow.MakeGenericMethod(editorType).Invoke(null, new object[] { dockTypes });
+                }
                 if (window is GraphEditorBase graph) graph.OpenDocument((GraphDocument)document);
                 else ((GroupEditorBase)window).OpenDocument((GroupDocument)document);
-                window.Show();
                 window.Focus();
                 return window;
             }
             catch
             {
-                UnityEngine.Object.DestroyImmediate(window);
+                if (window != null) window.Close();
                 throw;
             }
         }
