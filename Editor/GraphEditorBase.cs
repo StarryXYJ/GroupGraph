@@ -26,13 +26,10 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual bool CanCopyNode(NodeData node) => true;
         protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
         protected virtual void OnNodeOpened(NodeData node) { }
-        protected void SetNodeIndicator(string nodeId, string text, Color color)
-        {
-            _indicatorNodeId = nodeId;
-            _indicatorText = text;
-            _indicatorColor = color;
-            _canvas?.RefreshIndicators();
-        }
+        // Return null to retain GraphView's default appearance.
+        protected virtual Color? GetNodeColor(NodeData node) => null;
+        protected virtual Color? GetSlotColor(NodeData node, Slot slot, bool isInput) => null;
+        protected virtual Color? GetEdgeColor(NodeData source, Slot output, NodeData target, Slot input) => null;
         protected virtual void DrawNode(SerializedProperty node)
         {
             var data = node.managedReferenceValue as NodeData;
@@ -42,6 +39,15 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
+        // Re-evaluate presentation without rebuilding the graph or changing its selection.
+        protected void RefreshGraphStyles() => _canvas?.RefreshStyles();
+        protected void SetNodeIndicator(string nodeId, string text, Color color)
+        {
+            _indicatorNodeId = nodeId;
+            _indicatorText = text;
+            _indicatorColor = color;
+            _canvas?.RefreshIndicators();
+        }
         public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect, CanCreateNode);
 
         private IEnumerable<Type> CreatableNodeTypes() => TypeDiscovery.ConcreteTypes(NodeBaseType)
@@ -198,6 +204,25 @@ namespace Lumerith.GroupGraph.Editor
                 finally { _loading = false; }
             }
 
+            public void RefreshIndicators()
+            {
+                foreach (var node in graphElements.OfType<NodeView>()) node.RefreshIndicator();
+            }
+
+            public void RefreshStyles()
+            {
+                foreach (var node in graphElements.OfType<NodeView>()) node.RefreshStyle();
+                foreach (var edge in edges.OfType<StyledEdge>()) RefreshEdgeStyle(edge);
+            }
+
+            private void RefreshEdgeStyle(StyledEdge edge)
+            {
+                if (!(edge.output?.node is NodeView from) || !(edge.input?.node is NodeView to)) return;
+                var output = SlotConnections.Find(from.Data, false, edge.output.userData as string);
+                var input = SlotConnections.Find(to.Data, true, edge.input.userData as string);
+                edge.SetColor(output == null || input == null ? null : _owner.GetEdgeColor(from.Data, output, to.Data, input));
+            }
+
             public void RefreshNode(string id)
             {
                 if (_graph == null || string.IsNullOrEmpty(id)) return;
@@ -210,6 +235,7 @@ namespace Lumerith.GroupGraph.Editor
                     view.Inputs.Values.Select(port => port.portName).SequenceEqual(inputs.Select(slot => slot.Name)) && view.Outputs.Values.Select(port => port.portName).SequenceEqual(outputs.Select(slot => slot.Name)))
                 {
                     view.SetData(data);
+                    RefreshStyles();
                     return;
                 }
 
@@ -230,15 +256,12 @@ namespace Lumerith.GroupGraph.Editor
                 finally { _loading = false; }
             }
 
-            public void RefreshIndicators()
-            {
-                foreach (var view in graphElements.OfType<NodeView>()) view.RefreshIndicator();
-            }
-
             private void AddEdgeView(GraphEdge edge, Dictionary<string, NodeView> nodes)
             {
                 if (edge == null || string.IsNullOrWhiteSpace(edge.SourceId) || string.IsNullOrWhiteSpace(edge.TargetId) || string.IsNullOrWhiteSpace(edge.Port) || !nodes.TryGetValue(edge.SourceId, out var from) || !nodes.TryGetValue(edge.TargetId, out var to) || !from.Outputs.TryGetValue(edge.Port, out var output) || !to.Inputs.TryGetValue(edge.TargetPort, out var input)) return;
-                AddElement(output.ConnectTo(input));
+                var view = output.ConnectTo<StyledEdge>(input);
+                AddElement(view);
+                RefreshEdgeStyle(view);
             }
 
             public override List<Port> GetCompatiblePorts(Port startPort, NodeAdapter nodeAdapter)
@@ -288,11 +311,46 @@ namespace Lumerith.GroupGraph.Editor
 
             private sealed class GraphPort : Port
             {
+                public Color DefaultColor { get; }
+                public bool HasCustomColor { get; set; }
                 public GraphPort(Direction direction, IEdgeConnectorListener listener)
                     : base(Orientation.Horizontal, direction, Capacity.Multi, typeof(bool))
                 {
+                    DefaultColor = portColor;
                     m_EdgeConnector = new EdgeConnector<Edge>(listener);
                     this.AddManipulator(m_EdgeConnector);
+                }
+
+                public void ApplyColor(Color color)
+                {
+                    portColor = color;
+                    var connector = this.Q("connector");
+                    if (connector == null) return;
+                    connector.style.borderLeftColor = color;
+                    connector.style.borderRightColor = color;
+                    connector.style.borderTopColor = color;
+                    connector.style.borderBottomColor = color;
+                }
+            }
+
+            private sealed class StyledEdge : Edge
+            {
+                private Color? _color;
+                public StyledEdge() { }
+                public void SetColor(Color? color) { _color = color; UpdateEdgeControl(); }
+                public override bool UpdateEdgeControl()
+                {
+                    bool updated = base.UpdateEdgeControl();
+                    if (updated) ApplyColor();
+                    return updated;
+                }
+                public override void OnUnselected() { base.OnUnselected(); ApplyColor(); }
+                protected override void OnCustomStyleResolved(ICustomStyle styles) { base.OnCustomStyleResolved(styles); ApplyColor(); }
+                private void ApplyColor()
+                {
+                    if (selected || !_color.HasValue) return;
+                    edgeControl.inputColor = _color.Value;
+                    edgeControl.outputColor = _color.Value;
                 }
             }
 
@@ -437,7 +495,6 @@ namespace Lumerith.GroupGraph.Editor
                 {
                     _owner = owner;
                     SetData(data);
-                    RefreshIndicator();
                     SetPosition(new Rect(data.Position, new Vector2(200, 150)));
                     foreach (var slot in GetSlots(data, true))
                     {
@@ -455,6 +512,7 @@ namespace Lumerith.GroupGraph.Editor
                         Outputs.Add(slot.Id, output);
                         outputContainer.Add(output);
                     }
+                    RefreshStyle();
                     RefreshExpandedState();
                     RefreshPorts();
                     RegisterCallback<MouseDownEvent>(evt =>
@@ -479,9 +537,30 @@ namespace Lumerith.GroupGraph.Editor
 
                 public void RefreshIndicator()
                 {
-                    bool show = Data != null && Data.Id == _owner._indicatorNodeId && !string.IsNullOrEmpty(_owner._indicatorText);
-                    title = show ? Data.Title + "  [" + _owner._indicatorText + "]" : Data?.Title;
-                    titleContainer.style.backgroundColor = show ? new StyleColor(_owner._indicatorColor) : new StyleColor(StyleKeyword.Null);
+                    bool active = !string.IsNullOrEmpty(_owner._indicatorText) && Data.Id == _owner._indicatorNodeId;
+                    title = active ? $"{Data.Title}  [{_owner._indicatorText}]" : Data.Title;
+                    var color = active ? _owner._indicatorColor : _owner.GetNodeColor(Data);
+                    titleContainer.style.backgroundColor = color.HasValue
+                        ? new StyleColor(color.Value) : new StyleColor(StyleKeyword.Null);
+                }
+
+                public void RefreshStyle()
+                {
+                    RefreshIndicator();
+                    RefreshPorts(Inputs, true);
+                    RefreshPorts(Outputs, false);
+                }
+
+                private void RefreshPorts(Dictionary<string, Port> ports, bool isInput)
+                {
+                    foreach (var pair in ports)
+                    {
+                        var port = (GraphPort)pair.Value;
+                        var slot = SlotConnections.Find(Data, isInput, pair.Key);
+                        var color = slot == null ? null : _owner.GetSlotColor(Data, slot, isInput);
+                        if (color.HasValue) { port.ApplyColor(color.Value); port.HasCustomColor = true; }
+                        else if (port.HasCustomColor) { port.ApplyColor(port.DefaultColor); port.HasCustomColor = false; }
+                    }
                 }
 
                 public static List<Slot> GetSlots(NodeData data, bool input)
