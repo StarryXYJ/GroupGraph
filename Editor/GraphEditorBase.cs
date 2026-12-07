@@ -39,6 +39,15 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         public GraphDocument Document => _document;
+        public string SelectedNodeId => _selectedId;
+        public bool SelectNode(string id)
+        {
+            if (_document == null || string.IsNullOrEmpty(id) || !_document.Nodes.Any(node => node != null && node.Id == id)) return false;
+            _selectedId = id;
+            _canvas?.SelectNode(id);
+            Repaint();
+            return true;
+        }
         protected void RefreshDocumentView() => Rebuild();
         // Re-evaluate presentation without rebuilding the graph or changing its selection.
         protected void RefreshGraphStyles() => _canvas?.RefreshStyles();
@@ -178,6 +187,14 @@ namespace Lumerith.GroupGraph.Editor
                     _owner._selectedId = pasted[pasted.Count - 1];
                     _owner.Repaint();
                 };
+            }
+
+            public void SelectNode(string id)
+            {
+                var node = graphElements.OfType<NodeView>().FirstOrDefault(item => item.Data.Id == id);
+                if (node == null) return;
+                ClearSelection();
+                AddToSelection(node);
             }
 
             public void Populate(GraphDocument graph)

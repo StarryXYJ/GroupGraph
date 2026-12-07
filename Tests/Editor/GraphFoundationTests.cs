@@ -118,6 +118,25 @@ namespace Lumerith.GroupGraph.Tests
     public sealed class GraphFoundationTests
     {
         [Test]
+        public void DocumentWindows_SelectExistingItemsWithoutChangingDocuments()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>(); var group = ScriptableObject.CreateInstance<TestGroup>();
+            var graphWindow = ScriptableObject.CreateInstance<TestGraphWindow>(); var groupWindow = ScriptableObject.CreateInstance<TestGroupWindow>();
+            try
+            {
+                var node = new TestNode(); graph.AddNode(node);
+                var first = new TestEntry(); var second = new TestEntry(); group.AddEntry(first); group.AddEntry(second);
+                graphWindow.OpenDocument(graph); groupWindow.OpenDocument(group);
+                Assert.IsTrue(graphWindow.SelectNode(node.Id)); Assert.AreEqual(node.Id, graphWindow.SelectedNodeId);
+                Assert.IsFalse(graphWindow.SelectNode("missing")); Assert.AreEqual(node.Id, graphWindow.SelectedNodeId);
+                Assert.IsTrue(groupWindow.SelectEntry(second.Id)); Assert.AreEqual(second.Id, groupWindow.SelectedEntryId);
+                Assert.IsFalse(groupWindow.SelectEntry("missing")); Assert.AreEqual(second.Id, groupWindow.SelectedEntryId);
+                Assert.AreEqual(2, group.Entries.Count);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graphWindow); UnityEngine.Object.DestroyImmediate(groupWindow); UnityEngine.Object.DestroyImmediate(graph); UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
         public void NodeIndicatorUpdatesAndSurvivesCanvasRebuild()
         {
             var graph = ScriptableObject.CreateInstance<TestGraph>();

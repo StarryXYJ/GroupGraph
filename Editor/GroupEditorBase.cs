@@ -27,6 +27,21 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual void DrawEntryDecoration(Rect rect, EntryData entry) { }
 
         public GroupDocument Document => _document;
+        public string SelectedEntryId => _list != null && _document != null && _list.index >= 0 && _list.index < _document.Entries.Count ? _document.Entries[_list.index]?.Id : null;
+        public bool SelectEntry(string id)
+        {
+            if (_document == null || string.IsNullOrEmpty(id)) return false;
+            int index = -1;
+            for (int i = 0; i < _document.Entries.Count; i++)
+                if (_document.Entries[i] != null && _document.Entries[i].Id == id) { index = i; break; }
+            if (index < 0) return false;
+            EnsureList();
+            _list.index = index;
+            _inspectorScroll = Vector2.zero;
+            _listScroll.y = Mathf.Max(0, index * _list.elementHeight - 60);
+            Repaint();
+            return true;
+        }
         public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
         public void OpenDocument(GroupDocument document)
         {
