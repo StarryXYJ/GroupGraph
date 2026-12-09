@@ -30,6 +30,8 @@ For example, using a client that directly exposes `groupgraph`:
 {"action":"commit","session_id":"<id>"}
 ```
 
+Optional integrations may register a graph-document-specific preview and commit extension. When present, `preview` includes its data under `extension`, and `commit` runs the extension's transaction instead of the generic graph commit. This is used by StoryStage to preview and create node Groups only at commit time. If an extension rejects a commit, the editing session remains available to inspect, revise or cancel.
+
 Sessions expire after 15 minutes of inactivity, are limited to 16, and are discarded when Unity reloads scripts or quits. A failed operation does not commit any changes, but the draft retains earlier successful operations; cancel it or revise it. A stale commit fails and must be restarted. Preview records explicit operations and connections removed by graph edits, not a complete field-by-field diff of derived business effects.
 
 The underlying editing API currently supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object reference fields; arrays and nested custom types are reported as not writable. Scene object references cannot be saved to a persistent asset. Custom drawers and business field validation are not automatically called. Connection predicates should be side-effect free; a window policy that separately reads its live `Document` cannot see other staged changes. No network server or client is included in this package.

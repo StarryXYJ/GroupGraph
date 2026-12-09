@@ -74,16 +74,24 @@ namespace Lumerith.GroupGraph.Editor
         }
 
         protected T Draft => _draft != null ? _draft : throw new ObjectDisposedException(GetType().Name);
+        public bool Targets(T document) => _draft != null && ReferenceEquals(_original, document);
         protected abstract void ValidateDraft();
         public string PreviewJson() => EditorJsonUtility.ToJson(Draft, true);
 
-        public void Commit(string undoName = "Edit GroupGraph document")
+        // Check both the original revision and draft before an integration creates dependent assets.
+        public void ValidateCommit()
         {
-            var draft = Draft;
+            _ = Draft;
             if (_original == null) throw new InvalidOperationException("The original document no longer exists.");
             if (ManagedReferenceSafety.HasMissing(_original) || EditorJsonUtility.ToJson(_original) != _baseline)
                 throw new InvalidOperationException("The document changed after this session began; reopen the session.");
             ValidateDraft();
+        }
+
+        public void Commit(string undoName = "Edit GroupGraph document")
+        {
+            ValidateCommit();
+            var draft = Draft;
             Undo.IncrementCurrentGroup();
             Undo.RecordObject(_original, undoName);
             var name = _original.name;
@@ -186,6 +194,25 @@ namespace Lumerith.GroupGraph.Editor
             }
             throw new NotSupportedException($"Reading field '{field}' ({property.propertyType}) is not supported yet.");
         }
+
+        protected static string GetNestedString(SerializedProperty item, string field, string child)
+        {
+            var parent = FindVisibleField(item, field);
+            var value = parent.FindPropertyRelative(child);
+            if (value == null || value.propertyType != SerializedPropertyType.String)
+                throw new ArgumentException($"Field '{field}.{child}' is not a string.");
+            return value.stringValue;
+        }
+
+        protected static void SetNestedString(SerializedProperty item, string field, string child, string value)
+        {
+            if (value == null) throw new ArgumentNullException(nameof(value));
+            var parent = FindVisibleField(item, field);
+            var property = parent.FindPropertyRelative(child);
+            if (property == null || property.propertyType != SerializedPropertyType.String)
+                throw new ArgumentException($"Field '{field}.{child}' is not a string.");
+            property.stringValue = value;
+        }
     }
 
     public sealed class GraphEditSession : DocumentEditSession<GraphDocument>
@@ -223,6 +250,10 @@ namespace Lumerith.GroupGraph.Editor
         public object GetField(string id, string field) { var serialized = new SerializedObject(Draft); return GetField(Item(serialized, id), field); }
         public void SetField(string id, string field, object value)
         { var serialized = new SerializedObject(Draft); serialized.Update(); SetField(Item(serialized, id), field, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
+        public string GetNestedStringField(string id, string field, string child)
+        { var serialized = new SerializedObject(Draft); return GetNestedString(Item(serialized, id), field, child); }
+        public void SetNestedStringField(string id, string field, string child, string value)
+        { var serialized = new SerializedObject(Draft); serialized.Update(); SetNestedString(Item(serialized, id), field, child, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
         public string AddNode(Type type, Vector2 position, string title = null)
         {
             if (!TypeDiscovery.ConcreteTypes(_nodeFamily).Contains(type)) throw new ArgumentException("Node type is not in the configured family.", nameof(type));
@@ -274,6 +305,10 @@ namespace Lumerith.GroupGraph.Editor
         public object GetField(string id, string field) { var serialized = new SerializedObject(Draft); return GetField(Item(serialized, id), field); }
         public void SetField(string id, string field, object value)
         { var serialized = new SerializedObject(Draft); serialized.Update(); SetField(Item(serialized, id), field, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
+        public string GetNestedStringField(string id, string field, string child)
+        { var serialized = new SerializedObject(Draft); return GetNestedString(Item(serialized, id), field, child); }
+        public void SetNestedStringField(string id, string field, string child, string value)
+        { var serialized = new SerializedObject(Draft); serialized.Update(); SetNestedString(Item(serialized, id), field, child, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
         public string InsertEntry(Type type, int index, string name = null)
         {
             if (!AvailableTypes.Contains(type)) throw new ArgumentException("Entry type is not in the configured family.", nameof(type));

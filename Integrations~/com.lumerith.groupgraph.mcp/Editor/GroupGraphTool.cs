@@ -11,6 +11,14 @@ using UnityEngine;
 
 namespace Lumerith.GroupGraph.Mcp.Editor
 {
+    /// <summary>Optional business-specific preview and commit behavior for a graph document type.</summary>
+    public interface IGroupGraphMcpGraphExtension
+    {
+        Type DocumentType { get; }
+        object Preview(GraphEditSession session, GraphDocument document);
+        void Commit(GraphEditSession session, GraphDocument document);
+    }
+
     [InitializeOnLoad]
     [McpForUnityTool("groupgraph", Description = "Inspect and edit a GroupGraph asset using a staged session. Use begin, types, inspect, fields, add_node, insert_entry, set_field, rename, move, connect, disconnect, remove, preview, commit, or cancel.")]
     public static class GroupGraphTool
@@ -45,6 +53,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             public void Dispose() { Graph?.Dispose(); Group?.Dispose(); }
         }
         private static readonly Dictionary<string, Session> Sessions = new Dictionary<string, Session>();
+        private static readonly Dictionary<Type, IGroupGraphMcpGraphExtension> GraphExtensions = new Dictionary<Type, IGroupGraphMcpGraphExtension>();
         private const double SessionTimeout = 900;
         private const int MaxSessions = 16;
 
@@ -53,6 +62,46 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             AssemblyReloadEvents.beforeAssemblyReload += Clear;
             EditorApplication.quitting += Clear;
             EditorApplication.update += Expire;
+        }
+
+        public static void RegisterGraphExtension(IGroupGraphMcpGraphExtension extension)
+        {
+            if (extension == null || extension.DocumentType == null || !typeof(GraphDocument).IsAssignableFrom(extension.DocumentType))
+                throw new ArgumentException("A graph document extension is required.", nameof(extension));
+            if (GraphExtensions.TryGetValue(extension.DocumentType, out var previous) && previous.GetType() != extension.GetType())
+                throw new InvalidOperationException($"A different MCP graph extension is already registered for {extension.DocumentType.FullName}.");
+            GraphExtensions[extension.DocumentType] = extension;
+        }
+
+        /// <summary>Lets an optional business integration inspect or edit the same staged Group session.</summary>
+        public static T UseGroupSession<T>(string sessionId, Func<GroupEditSession, T> action, string change = null)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) || action == null) throw new ArgumentException("A session ID and operation are required.");
+            if (!Sessions.TryGetValue(sessionId, out var session) || session.Group == null)
+                throw new InvalidOperationException("Group editing session not found or expired.");
+            session.LastUsed = EditorApplication.timeSinceStartup;
+            var result = action(session.Group);
+            if (change != null) session.Changes.Add(change);
+            return result;
+        }
+
+        public static T UseGraphSession<T>(string sessionId, Func<GraphEditSession, GraphDocument, T> action, string change = null)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) || action == null) throw new ArgumentException("A session ID and operation are required.");
+            if (!Sessions.TryGetValue(sessionId, out var session) || session.Graph == null)
+                throw new InvalidOperationException("Graph editing session not found or expired.");
+            var document = AssetDatabase.LoadMainAssetAtPath(session.Path) as GraphDocument;
+            if (document == null || !session.Graph.Targets(document)) throw new InvalidOperationException("The Graph asset is no longer available.");
+            session.LastUsed = EditorApplication.timeSinceStartup;
+            var result = action(session.Graph, document);
+            if (change != null) session.Changes.Add(change);
+            return result;
+        }
+
+        private static IGroupGraphMcpGraphExtension Extension(Session session, out GraphDocument document)
+        {
+            document = session.Graph == null ? null : AssetDatabase.LoadMainAssetAtPath(session.Path) as GraphDocument;
+            return document != null && GraphExtensions.TryGetValue(document.GetType(), out var extension) ? extension : null;
         }
 
         public static object HandleCommand(JObject args)
@@ -70,7 +119,9 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                     case "types": return new SuccessResponse("Available types", Types(session));
                     case "inspect": return new SuccessResponse("Draft document", Inspect(session));
                     case "fields": return new SuccessResponse("Fields", Fields(session, Required(args, "item_id")));
-                    case "preview": return new SuccessResponse("Draft changes", new { changes = session.Changes.ToArray(), document = Inspect(session) });
+                    case "preview":
+                        var extension = Extension(session, out var previewDocument);
+                        return new SuccessResponse("Draft changes", new { changes = session.Changes.ToArray(), document = Inspect(session), extension = extension?.Preview(session.Graph, previewDocument) });
                     case "add_node":
                         RequireGraph(session); var node = session.Graph.AddNode(FindType(session, Required(args, "type_id")), Position(args), Optional(args, "name"));
                         session.Changes.Add("Added node " + node); return new SuccessResponse("Node added to draft", new { item_id = node });
@@ -104,7 +155,9 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                         foreach (var replaced in previousEdges.Except(session.Graph.Edges.Select(EdgeLabel))) session.Changes.Add("Removed connection " + replaced);
                         break;
                     case "commit":
-                        if (session.Graph != null) session.Graph.Commit("MCP edit graph"); else session.Group.Commit("MCP edit group");
+                        var commitExtension = Extension(session, out var commitDocument);
+                        if (commitExtension != null) commitExtension.Commit(session.Graph, commitDocument);
+                        else if (session.Graph != null) session.Graph.Commit("MCP edit graph"); else session.Group.Commit("MCP edit group");
                         Sessions.Remove(id); session.Dispose();
                         return new SuccessResponse("Changes applied with Undo. Save the asset in Unity when ready.", new { asset_path = session.Path });
                     case "cancel": Sessions.Remove(id); session.Dispose(); return new SuccessResponse("Draft discarded.");
