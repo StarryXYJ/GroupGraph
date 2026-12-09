@@ -16,7 +16,7 @@ namespace Lumerith.GroupGraph.Editor
             {
                 types = TypeCache.GetTypesDerivedFrom(baseType)
                     .Where(type => !type.IsAbstract && !type.IsGenericType && type.IsSerializable && type.GetConstructor(Type.EmptyTypes) != null &&
-                        !Attribute.IsDefined(type, typeof(ExcludeFromTypeDiscoveryAttribute), false))
+                        !Attribute.IsDefined(type, typeof(HideFromGroupGraphMenuAttribute), false))
                     .OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
                 Cache.Add(baseType, types);
             }
