@@ -252,12 +252,15 @@ namespace Lumerith.GroupGraph.Editor
     public sealed class GroupEditSession : DocumentEditSession<GroupDocument>
     {
         private readonly Type _entryFamily;
-        public GroupEditSession(GroupDocument document, Type entryFamily) : base(document)
+        private readonly Func<Type, bool> _canCreateEntry;
+        public GroupEditSession(GroupDocument document, Type entryFamily) : this(document, entryFamily, null) { }
+        public GroupEditSession(GroupDocument document, Type entryFamily, Func<Type, bool> canCreateEntry) : base(document)
         {
             if (entryFamily == null || !typeof(EntryData).IsAssignableFrom(entryFamily)) { Dispose(); throw new ArgumentException("Expected an EntryData family.", nameof(entryFamily)); }
             _entryFamily = entryFamily;
+            _canCreateEntry = canCreateEntry;
         }
-        public IReadOnlyList<Type> AvailableTypes => TypeDiscovery.ConcreteTypes(_entryFamily);
+        public IReadOnlyList<Type> AvailableTypes => _canCreateEntry == null ? TypeDiscovery.ConcreteTypes(_entryFamily) : TypeDiscovery.ConcreteTypes(_entryFamily).Where(_canCreateEntry).ToArray();
         public IReadOnlyList<string> EntryIds => Draft.Entries.Select(entry => entry?.Id).ToArray();
         public IReadOnlyList<EntryInfo> Entries => Draft.Entries.Where(entry => entry != null).Select(entry => new EntryInfo(entry)).ToArray();
         private int Index(string id)

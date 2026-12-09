@@ -16,6 +16,7 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public abstract class TestNodeBase : NodeData { }
     [Serializable] public sealed class TestPayload { public int Value = 314; }
     [Serializable] public sealed class TestNode : TestNodeBase { public int Value = 7; public UnityEngine.Object Reference; [SerializeReference] public TestPayload Payload; }
+    [Serializable, ExcludeFromTypeDiscovery] public sealed class HiddenTestNode : TestNodeBase { }
     [Serializable, MovedFrom(true, "Lumerith.GroupGraph.Tests", "Lumerith.GroupGraph.Tests", "LegacyMovedNode")]
     public sealed class RenamedNode : TestNodeBase { public int Value = 42; }
     [Serializable] public sealed class InvalidPortsNode : TestNodeBase { public override System.Collections.Generic.IEnumerable<string> OutputPorts => new[] { "", "next", "next" }; }
@@ -65,6 +66,7 @@ namespace Lumerith.GroupGraph.Tests
     [Serializable] public abstract class TestEntryBase : EntryData { }
     public enum TestMode { Start = 2, Stop = 7 }
     [Serializable] public sealed class TestEntry : TestEntryBase { public string Text = "example"; public TestMode Mode; public TestGroup Target; [SerializeReference] public TestPayload Payload; }
+    [Serializable, ExcludeFromTypeDiscovery] public sealed class HiddenTestEntry : TestEntryBase { }
     [Serializable] public sealed class ReferenceEntry : TestEntryBase, ICopyReferenceRemapper
     {
         public string ReferenceId;
@@ -593,6 +595,8 @@ namespace Lumerith.GroupGraph.Tests
             CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(TestNode));
             CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(OtherNode));
             CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestEntryBase)), typeof(TestEntry));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(HiddenTestNode));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestEntryBase)), typeof(HiddenTestEntry));
         }
 
         [Test]

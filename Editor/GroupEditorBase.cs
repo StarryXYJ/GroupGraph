@@ -22,6 +22,7 @@ namespace Lumerith.GroupGraph.Editor
         private bool _focusEntryName;
         protected abstract Type EntryBaseType { get; }
         protected virtual Type DocumentType => typeof(GroupDocument);
+        protected virtual bool CanCreateEntry(Type entryType) => true;
         protected virtual void OnEntryOpened(EntryData entry) { }
         protected virtual string GetEntrySummary(EntryData entry) => null;
         protected virtual void DrawEntryDecoration(Rect rect, EntryData entry) { }
@@ -42,7 +43,7 @@ namespace Lumerith.GroupGraph.Editor
             Repaint();
             return true;
         }
-        public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType);
+        public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType, CanCreateEntry);
         public void OpenDocument(GroupDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected group document type.", nameof(document));
@@ -347,9 +348,9 @@ namespace Lumerith.GroupGraph.Editor
                 _entrySearch = CreateInstance<TypeSearchProvider>();
                 _entrySearch.hideFlags = HideFlags.HideAndDontSave;
             }
-            _entrySearch.ConfigureEntries(TypeDiscovery.ConcreteTypes(EntryBaseType).Where(type => typeof(EntryData).IsAssignableFrom(type)), type =>
+            _entrySearch.ConfigureEntries(TypeDiscovery.ConcreteTypes(EntryBaseType).Where(type => typeof(EntryData).IsAssignableFrom(type) && CanCreateEntry(type)), type =>
             {
-                if (_document != document || document == null || ManagedReferenceSafety.HasMissing(document) || document.Entries.Any(entry => entry == null)) return;
+                if (_document != document || document == null || !CanCreateEntry(type) || ManagedReferenceSafety.HasMissing(document) || document.Entries.Any(entry => entry == null)) return;
                 int index = document.Entries.Count;
                 if (anchorId != null)
                 {
