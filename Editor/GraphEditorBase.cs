@@ -26,6 +26,8 @@ namespace Lumerith.GroupGraph.Editor
         protected virtual bool CanCopyNode(NodeData node) => true;
         protected virtual bool CanConnect(NodeData source, string port, NodeData target) => source.Id != target.Id;
         protected virtual void OnNodeOpened(NodeData node) { }
+        // Called only after a node is actually added, never while searching connection candidates.
+        protected virtual void OnNodeAdded(NodeData node) { }
         // Return null to retain GraphView's default appearance.
         protected virtual Color? GetNodeColor(NodeData node) => null;
         protected virtual Color? GetSlotColor(NodeData node, Slot slot, bool isInput) => null;
@@ -428,6 +430,7 @@ namespace Lumerith.GroupGraph.Editor
                     _owner.Mutate("Create Connected Node", () =>
                     {
                         _graph.AddNode(candidate.Node);
+                        _owner.OnNodeAdded(candidate.Node);
                         Connect(from, output, to, input);
                     });
                     _owner.Rebuild();
@@ -441,7 +444,7 @@ namespace Lumerith.GroupGraph.Editor
                 var node = (NodeData)Activator.CreateInstance(nodeType);
                 node.Title = nodeType.Name;
                 node.Position = position;
-                _owner.Mutate("Add Node", () => _graph.AddNode(node));
+                _owner.Mutate("Add Node", () => { _graph.AddNode(node); _owner.OnNodeAdded(node); });
                 _owner.Rebuild();
             }
 
