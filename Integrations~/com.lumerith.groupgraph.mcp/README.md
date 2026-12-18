@@ -14,7 +14,7 @@ The provider discovers one custom tool named `groupgraph`. Depending on the MCP 
 
 1. `begin` with `asset_path` returns `session_id` and opens an isolated draft.
 2. `types` lists allowed `type_id` values; `inspect` returns node/slot/edge data or ordered group entries. `fields` with `item_id` lists field names, value types, supported writes, values, and enum names.
-3. `add_node`, `insert_entry`, `set_field`, `rename`, `move`, `remove`, `connect` and `disconnect` edit the draft. Each request handles one operation. Create items before setting their fields; use IDs returned by the tool. `set_field` receives a JSON value encoded as a string in `value_json`: e.g. `2.5`, `true`, `"hello"`, `[1,2,3]`, or `null`. An object reference is a JSON string containing a persistent project asset path. Enums use a named value.
+3. `add_node`, `insert_entry`, `set_field`, `rename`, `move`, `remove`, `connect` and `disconnect` edit the draft. Use their returned IDs, or batch edits with `apply_operations`. For single-step `set_field`, pass the JSON-encoded string `value_json`, e.g. `2.5`, `true`, `"hello"`, `[1,2,3]`, or `null`. In a batch, use native JSON `value` or `value_json`. Object references use an asset path string or null. Enums use a named value.
 4. `preview` returns a change log and current draft including validation issues. Inspect the result before applying changes.
 5. `commit` applies the draft as one Undo operation; `cancel` discards it. Commit checks for changes to the original asset since `begin`. It marks the asset dirty; save it in Unity when appropriate.
 
@@ -30,8 +30,49 @@ For example, using a client that directly exposes `groupgraph`:
 {"action":"commit","session_id":"<id>"}
 ```
 
-Optional integrations may register a graph-document-specific preview and commit extension. When present, `preview` includes its data under `extension`, and `commit` runs the extension's transaction instead of the generic graph commit. This is used by StoryStage to preview and create node Groups only at commit time. If an extension rejects a commit, the editing session remains available to inspect, revise or cancel.
+## Batch operations
+
+```json
+{
+  "action": "apply_operations",
+  "session_id": "<group session>",
+  "operations": [
+    {"action":"insert_entry","type_id":"<id from types>","index":0,"alias":"wait"},
+    {"action":"set_field","item_id":"@wait","field":"Seconds","value":2.5},
+    {"action":"rename","item_id":"@wait","name":"Pause"}
+  ]
+}
+```
+
+Operations are executed in order. An optional unique alias on `add_node` or `insert_entry` can be referenced as `@alias` in later `item_id`, `source_id`, or `target_id` arguments. Aliases exist within that batch only. The response returns `completed_count`, per-step `results` and an `aliases` map from names to actual IDs. A failure also returns the zero-based `failed_index` and error message, retains prior successful draft operations, and skips subsequent steps. All steps use the outer session. Preview, commit, cancel and other lifecycle or query actions are separate requests. Use `inspect` or `preview` after a failure before deciding how to continue.
+
+## Extending the integration
+
+Business Editor assemblies reference `Lumerith.GroupGraph.Mcp.Editor` and register extensions once on domain load. Three independent registrations are available:
+
+- `IGroupGraphMcpDocumentExtension`: one owner per exact Graph or Group document type. Implement `Validate`, `Preview` (additional response data under `extension`) and `Commit`. Validation and preview must not change persistent assets. The commit handler owns business transaction effects and calls `context.Commit()` or the appropriate session's commit API. The original document is checked before commit.
+- `IGroupGraphMcpFieldAdapter`: match a visible field using `CanHandle`, return its JSON schema and metadata, implement `Read`, `Validate` and `Write` through the field context. `fields` reports `writable`, `value`, `value_schema` and `metadata`. Multiple matching adapters are rejected; an adapter can handle a specific field or custom type. Validate before changing the draft.
+- `IGroupGraphMcpOperation`: declare a namespaced `Name`, `Description`, JSON object parameter schema, applicable document predicate and `Execute`. Return the operation result and declare `ItemIdArguments` for top-level arguments that accept batch aliases. Validate input before editing; operations must only stage edits and must not commit, dispose sessions or create persistent assets. The dispatcher records successful calls automatically.
+
+For example, a business package can register its implementations with the following Editor initializer:
+
+```csharp
+[UnityEditor.InitializeOnLoad]
+internal static class MyMcpRegistration
+{
+    static MyMcpRegistration()
+    {
+        GroupGraphTool.RegisterDocumentExtension(new MyDocumentExtension());
+        GroupGraphTool.RegisterFieldAdapter(new MyFieldAdapter());
+        GroupGraphTool.RegisterOperation(new MyBusinessOperation());
+    }
+}
+```
+
+`GroupGraphMcpSessionContext` exposes the current Graph or Group draft session, original document and asset path. Treat the original document as read-only during draft operations. Use `context.Field(itemId, fieldName)` for a visible field and its supported draft APIs. Extension instances are shared across sessions, so any transaction state must be scoped to the session. Re-registering the same implementation is idempotent; different document owners or operation implementations with the same name are rejected. The older `RegisterGraphExtension`, `UseGraphSession` and `UseGroupSession` APIs remain available.
+
+Discover applicable commands with `{"action":"extensions","session_id":"<id>"}`. Invoke a discovered command with `{"action":"invoke","session_id":"<id>","operation":"my_package.operation","arguments":{"item_id":"<id>"}}`. The same `invoke` operation can appear in a batch (without a nested session ID); declared item-ID arguments accept aliases. See the StoryStage integration for a complete example of a document transaction, field adapter and business operation.
 
 Sessions expire after 15 minutes of inactivity, are limited to 16, and are discarded when Unity reloads scripts or quits. A failed operation does not commit any changes, but the draft retains earlier successful operations; cancel it or revise it. A stale commit fails and must be restarted. Preview records explicit operations and connections removed by graph edits, not a complete field-by-field diff of derived business effects.
 
-The underlying editing API currently supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object reference fields; arrays and nested custom types are reported as not writable. Scene object references cannot be saved to a persistent asset. Custom drawers and business field validation are not automatically called. Connection predicates should be side-effect free; a window policy that separately reads its live `Document` cannot see other staged changes. No network server or client is included in this package.
+The underlying editing API currently supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object reference fields. Arrays and nested custom types require an explicitly registered adapter with supported draft APIs. Scene object references cannot be saved to a persistent asset. Custom drawers are not automatically called; business validation is supplied through adapters and document extensions. Connection predicates should be side-effect free; a window policy that separately reads its live `Document` cannot see other staged changes. No network server or client is included in this package.

@@ -20,12 +20,12 @@ namespace Lumerith.GroupGraph.Mcp.Editor
     }
 
     [InitializeOnLoad]
-    [McpForUnityTool("groupgraph", Description = "Inspect and edit a GroupGraph asset using a staged session. Use begin, types, inspect, fields, add_node, insert_entry, set_field, rename, move, connect, disconnect, remove, preview, commit, or cancel.")]
+    [McpForUnityTool("groupgraph", Description = "Inspect and edit a GroupGraph asset using a staged session. Use begin, types, inspect, fields, extensions, invoke, apply_operations, add_node, insert_entry, set_field, rename, move, connect, disconnect, remove, preview, commit, or cancel.")]
     public static class GroupGraphTool
     {
         public sealed class Parameters
         {
-            [ToolParameter("Action: begin, types, inspect, fields, add_node, insert_entry, set_field, rename, move, connect, disconnect, remove, preview, commit, cancel.")]
+            [ToolParameter("Action: begin, types, inspect, fields, extensions, invoke, apply_operations, add_node, insert_entry, set_field, rename, move, connect, disconnect, remove, preview, commit, cancel.")]
             public string action { get; set; }
             [ToolParameter("For begin: explicit project asset path, e.g. Assets/Example.asset.", Required = false)] public string asset_path { get; set; }
             [ToolParameter("Session ID returned by begin; required for all other actions.", Required = false)] public string session_id { get; set; }
@@ -41,6 +41,9 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             [ToolParameter("Output slot ID.", Required = false)] public string output_id { get; set; }
             [ToolParameter("Target node ID.", Required = false)] public string target_id { get; set; }
             [ToolParameter("Input slot ID.", Required = false)] public string input_id { get; set; }
+            [ToolParameter("Ordered draft edit objects. Each has an action, its arguments, and optional alias for add_node or insert_entry. Refer to aliases as @name in item IDs; set_field accepts native value.", Required = false)] public object[] operations { get; set; }
+            [ToolParameter("Namespaced business operation returned by extensions, for invoke.", Required = false)] public string operation { get; set; }
+            [ToolParameter("Business operation arguments object, for invoke.", Required = false)] public object arguments { get; set; }
         }
 
         private sealed class Session
@@ -53,7 +56,9 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             public void Dispose() { Graph?.Dispose(); Group?.Dispose(); }
         }
         private static readonly Dictionary<string, Session> Sessions = new Dictionary<string, Session>();
-        private static readonly Dictionary<Type, IGroupGraphMcpGraphExtension> GraphExtensions = new Dictionary<Type, IGroupGraphMcpGraphExtension>();
+        private static readonly Dictionary<Type, IGroupGraphMcpDocumentExtension> DocumentExtensions = new Dictionary<Type, IGroupGraphMcpDocumentExtension>();
+        private static readonly List<IGroupGraphMcpFieldAdapter> FieldAdapters = new List<IGroupGraphMcpFieldAdapter>();
+        private static readonly Dictionary<string, IGroupGraphMcpOperation> Operations = new Dictionary<string, IGroupGraphMcpOperation>(StringComparer.Ordinal);
         private const double SessionTimeout = 900;
         private const int MaxSessions = 16;
 
@@ -68,41 +73,95 @@ namespace Lumerith.GroupGraph.Mcp.Editor
         {
             if (extension == null || extension.DocumentType == null || !typeof(GraphDocument).IsAssignableFrom(extension.DocumentType))
                 throw new ArgumentException("A graph document extension is required.", nameof(extension));
-            if (GraphExtensions.TryGetValue(extension.DocumentType, out var previous) && previous.GetType() != extension.GetType())
-                throw new InvalidOperationException($"A different MCP graph extension is already registered for {extension.DocumentType.FullName}.");
-            GraphExtensions[extension.DocumentType] = extension;
+            RegisterDocumentExtension(extension is IGroupGraphMcpDocumentExtension documentExtension
+                ? documentExtension : new LegacyGraphExtension(extension));
+        }
+
+        private sealed class LegacyGraphExtension : IGroupGraphMcpDocumentExtension
+        {
+            public IGroupGraphMcpGraphExtension Extension { get; }
+            public LegacyGraphExtension(IGroupGraphMcpGraphExtension extension) { Extension = extension; }
+            public Type DocumentType => Extension.DocumentType;
+            public void Validate(GroupGraphMcpSessionContext context) { }
+            public object Preview(GroupGraphMcpSessionContext context) => Extension.Preview(context.Graph, (GraphDocument)context.Document);
+            public void Commit(GroupGraphMcpSessionContext context) => Extension.Commit(context.Graph, (GraphDocument)context.Document);
+        }
+
+        public static void RegisterDocumentExtension(IGroupGraphMcpDocumentExtension extension)
+        {
+            var type = extension?.DocumentType;
+            if (type == null || !typeof(GraphDocument).IsAssignableFrom(type) && !typeof(GroupDocument).IsAssignableFrom(type))
+                throw new ArgumentException("A Graph or Group document extension is required.", nameof(extension));
+            Type Implementation(IGroupGraphMcpDocumentExtension value) =>
+                value is LegacyGraphExtension legacy ? legacy.Extension.GetType() : value.GetType();
+            if (DocumentExtensions.TryGetValue(type, out var previous) &&
+                (previous.GetType() != extension.GetType() || Implementation(previous) != Implementation(extension)))
+                throw new InvalidOperationException("A different MCP document extension is already registered for " + type.FullName);
+            DocumentExtensions[type] = extension;
+        }
+
+        public static void RegisterFieldAdapter(IGroupGraphMcpFieldAdapter adapter)
+        {
+            if (adapter == null) throw new ArgumentNullException(nameof(adapter));
+            // Re-registration of the same implementation is idempotent (e.g. editor initialization).
+            FieldAdapters.RemoveAll(existing => existing.GetType() == adapter.GetType());
+            FieldAdapters.Add(adapter);
+        }
+
+        public static void RegisterOperation(IGroupGraphMcpOperation operation)
+        {
+            if (operation == null || string.IsNullOrWhiteSpace(operation.Name) ||
+                !System.Text.RegularExpressions.Regex.IsMatch(operation.Name, @"^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$"))
+                throw new ArgumentException("A namespaced operation name is required.", nameof(operation));
+            if (Operations.TryGetValue(operation.Name, out var previous) && previous.GetType() != operation.GetType())
+                throw new InvalidOperationException("A different MCP operation is already registered for " + operation.Name);
+            Operations[operation.Name] = operation;
+        }
+
+        private static Session FindSession(string sessionId)
+        {
+            if (string.IsNullOrWhiteSpace(sessionId) || !Sessions.TryGetValue(sessionId, out var session))
+                throw new InvalidOperationException("Session not found or expired; begin again.");
+            session.LastUsed = EditorApplication.timeSinceStartup;
+            return session;
+        }
+
+        private static GroupGraphMcpSessionContext Context(Session session)
+        {
+            var document = AssetDatabase.LoadMainAssetAtPath(session.Path) as ScriptableObject;
+            bool matches = session.Graph != null
+                ? document is GraphDocument graph && session.Graph.Targets(graph)
+                : document is GroupDocument group && session.Group.Targets(group);
+            if (!matches) throw new InvalidOperationException("The document asset is no longer available.");
+            return new GroupGraphMcpSessionContext(session.Path, document, session.Graph, session.Group);
+        }
+
+        public static T UseSession<T>(string sessionId, Func<GroupGraphMcpSessionContext, T> action, string change = null)
+        {
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            var session = FindSession(sessionId);
+            var result = action(Context(session));
+            if (change != null) session.Changes.Add(change);
+            return result;
         }
 
         /// <summary>Lets an optional business integration inspect or edit the same staged Group session.</summary>
         public static T UseGroupSession<T>(string sessionId, Func<GroupEditSession, T> action, string change = null)
         {
-            if (string.IsNullOrWhiteSpace(sessionId) || action == null) throw new ArgumentException("A session ID and operation are required.");
-            if (!Sessions.TryGetValue(sessionId, out var session) || session.Group == null)
-                throw new InvalidOperationException("Group editing session not found or expired.");
-            session.LastUsed = EditorApplication.timeSinceStartup;
-            var result = action(session.Group);
-            if (change != null) session.Changes.Add(change);
-            return result;
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            return UseSession(sessionId, context => action(context.Group ??
+                throw new InvalidOperationException("Group editing session required.")), change);
         }
 
         public static T UseGraphSession<T>(string sessionId, Func<GraphEditSession, GraphDocument, T> action, string change = null)
         {
-            if (string.IsNullOrWhiteSpace(sessionId) || action == null) throw new ArgumentException("A session ID and operation are required.");
-            if (!Sessions.TryGetValue(sessionId, out var session) || session.Graph == null)
-                throw new InvalidOperationException("Graph editing session not found or expired.");
-            var document = AssetDatabase.LoadMainAssetAtPath(session.Path) as GraphDocument;
-            if (document == null || !session.Graph.Targets(document)) throw new InvalidOperationException("The Graph asset is no longer available.");
-            session.LastUsed = EditorApplication.timeSinceStartup;
-            var result = action(session.Graph, document);
-            if (change != null) session.Changes.Add(change);
-            return result;
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            return UseSession(sessionId, context => action(context.Graph ??
+                throw new InvalidOperationException("Graph editing session required."), (GraphDocument)context.Document), change);
         }
 
-        private static IGroupGraphMcpGraphExtension Extension(Session session, out GraphDocument document)
-        {
-            document = session.Graph == null ? null : AssetDatabase.LoadMainAssetAtPath(session.Path) as GraphDocument;
-            return document != null && GraphExtensions.TryGetValue(document.GetType(), out var extension) ? extension : null;
-        }
+        private static IGroupGraphMcpDocumentExtension Extension(GroupGraphMcpSessionContext context) =>
+            DocumentExtensions.TryGetValue(context.Document.GetType(), out var extension) ? extension : null;
 
         public static object HandleCommand(JObject args)
         {
@@ -112,16 +171,41 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                 var action = Required(args, "action");
                 if (action == "begin") return Begin(Required(args, "asset_path"));
                 var id = Required(args, "session_id");
-                if (!Sessions.TryGetValue(id, out var session)) throw new InvalidOperationException("Session not found or expired; begin again.");
-                session.LastUsed = EditorApplication.timeSinceStartup;
+                var session = FindSession(id);
                 switch (action)
                 {
                     case "types": return new SuccessResponse("Available types", Types(session));
                     case "inspect": return new SuccessResponse("Draft document", Inspect(session));
                     case "fields": return new SuccessResponse("Fields", Fields(session, Required(args, "item_id")));
+                    case "extensions": return new SuccessResponse("Available extensions", DescribeExtensions(Context(session)));
+                    case "apply_operations": return ApplyOperations(session, args);
                     case "preview":
-                        var extension = Extension(session, out var previewDocument);
-                        return new SuccessResponse("Draft changes", new { changes = session.Changes.ToArray(), document = Inspect(session), extension = extension?.Preview(session.Graph, previewDocument) });
+                        var previewContext = Context(session);
+                        var extension = Extension(previewContext);
+                        extension?.Validate(previewContext);
+                        return new SuccessResponse("Draft changes", new { changes = session.Changes.ToArray(), document = Inspect(session), extension = extension?.Preview(previewContext) });
+                    case "commit":
+                        var commitContext = Context(session);
+                        var commitExtension = Extension(commitContext);
+                        commitContext.ValidateCommit();
+                        commitExtension?.Validate(commitContext);
+                        if (commitExtension != null) commitExtension.Commit(commitContext);
+                        else commitContext.Commit(session.Graph != null ? "MCP edit graph" : "MCP edit group");
+                        Sessions.Remove(id); session.Dispose();
+                        return new SuccessResponse("Changes applied with Undo. Save the asset in Unity when ready.", new { asset_path = session.Path });
+                    case "cancel": Sessions.Remove(id); session.Dispose(); return new SuccessResponse("Draft discarded.");
+                    default: return ExecuteEdit(session, action, args);
+                }
+            }
+            catch (Exception exception) { return new ErrorResponse(exception.Message); }
+        }
+
+        private static SuccessResponse ExecuteEdit(Session session, string action, JObject args, bool batch = false)
+        {
+            int changeStart = batch ? session.Changes.Count : 0;
+            switch (action)
+            {
+                    case "invoke": return new SuccessResponse("Business operation completed", InvokeOperation(session, Required(args, "operation"), OperationArguments(args)));
                     case "add_node":
                         RequireGraph(session); var node = session.Graph.AddNode(FindType(session, Required(args, "type_id")), Position(args), Optional(args, "name"));
                         session.Changes.Add("Added node " + node); return new SuccessResponse("Node added to draft", new { item_id = node });
@@ -154,18 +238,105 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                         session.Changes.Add(action + " " + source + ":" + output + " -> " + target + ":" + input);
                         foreach (var replaced in previousEdges.Except(session.Graph.Edges.Select(EdgeLabel))) session.Changes.Add("Removed connection " + replaced);
                         break;
-                    case "commit":
-                        var commitExtension = Extension(session, out var commitDocument);
-                        if (commitExtension != null) commitExtension.Commit(session.Graph, commitDocument);
-                        else if (session.Graph != null) session.Graph.Commit("MCP edit graph"); else session.Group.Commit("MCP edit group");
-                        Sessions.Remove(id); session.Dispose();
-                        return new SuccessResponse("Changes applied with Undo. Save the asset in Unity when ready.", new { asset_path = session.Path });
-                    case "cancel": Sessions.Remove(id); session.Dispose(); return new SuccessResponse("Draft discarded.");
                     default: throw new ArgumentException("Unknown action: " + action);
-                }
-                return new SuccessResponse("Draft updated", new { changes = session.Changes.ToArray() });
             }
-            catch (Exception exception) { return new ErrorResponse(exception.Message); }
+            return new SuccessResponse("Draft updated", new { changes = session.Changes.Skip(changeStart).ToArray() });
+        }
+
+        private static object DescribeExtensions(GroupGraphMcpSessionContext context) => new
+        {
+            document_extension = Extension(context)?.GetType().FullName,
+            operations = Operations.Values.Where(operation => operation.CanHandle(context))
+                .OrderBy(operation => operation.Name, StringComparer.Ordinal)
+                .Select(operation => new { name = operation.Name, description = operation.Description,
+                    parameters = operation.Parameters, item_id_arguments = operation.ItemIdArguments }).ToArray()
+        };
+
+        private static IGroupGraphMcpOperation FindOperation(GroupGraphMcpSessionContext context, string name)
+        {
+            if (!Operations.TryGetValue(name, out var operation) || !operation.CanHandle(context))
+                throw new ArgumentException("Operation is not available for this document: " + name);
+            return operation;
+        }
+
+        private static JObject OperationArguments(JObject args)
+        {
+            if (args["arguments"] == null || args["arguments"].Type == JTokenType.Null) return new JObject();
+            return args["arguments"] as JObject ?? throw new ArgumentException("Expected an arguments object.");
+        }
+
+        public static object InvokeOperation(string sessionId, string name, JObject arguments) =>
+            InvokeOperation(FindSession(sessionId), name, arguments ?? new JObject());
+
+        private static object InvokeOperation(Session session, string name, JObject arguments)
+        {
+            var context = Context(session);
+            var operation = FindOperation(context, name);
+            var result = operation.Execute(context, arguments);
+            session.Changes.Add(name + " " + arguments.ToString(Formatting.None));
+            return result;
+        }
+
+        private static object ApplyOperations(Session session, JObject args)
+        {
+            if (!(args["operations"] is JArray operations) || operations.Count == 0)
+                throw new ArgumentException("Expected a non-empty operations array.");
+            var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+            var results = new List<object>();
+            for (int index = 0; index < operations.Count; index++)
+            {
+                try
+                {
+                    if (!(operations[index] is JObject item)) throw new ArgumentException("Expected an operation object.");
+                    var step = (JObject)item.DeepClone();
+                    var action = Required(step, "action");
+                    if (step.Property("session_id") != null)
+                        throw new ArgumentException("Batch operations use the outer session_id.");
+                    bool creates = action == "add_node" || action == "insert_entry";
+                    string alias = null;
+                    if (step.Property("alias") != null)
+                    {
+                        alias = Required(step, "alias");
+                        if (!creates || !System.Text.RegularExpressions.Regex.IsMatch(alias, @"^[a-zA-Z0-9_-]+$") || aliases.ContainsKey(alias))
+                            throw new ArgumentException("Alias must be unique and belongs to add_node or insert_entry.");
+                    }
+                    if (action == "invoke")
+                    {
+                        var operation = FindOperation(Context(session), Required(step, "operation"));
+                        var arguments = OperationArguments(step);
+                        foreach (var parameter in operation.ItemIdArguments ?? Array.Empty<string>())
+                            ResolveAlias(arguments, parameter, aliases);
+                    }
+                    else
+                    {
+                        foreach (var parameter in new[] { "item_id", "source_id", "target_id" })
+                            ResolveAlias(step, parameter, aliases);
+                    }
+
+                    // ExecuteEdit accepts only draft operations, so lifecycle actions cannot appear in a batch.
+                    var response = ExecuteEdit(session, action, step, batch: true);
+                    if (alias != null)
+                        aliases.Add(alias, (string)JObject.FromObject(response.Data)["item_id"]);
+                    results.Add(new { index, action, data = response.Data });
+                }
+                catch (Exception exception)
+                {
+                    return new ErrorResponse(exception.Message, new
+                    {
+                        failed_index = index, completed_count = results.Count, results, aliases
+                    });
+                }
+            }
+            return new SuccessResponse("Batch applied to draft", new { completed_count = results.Count, results, aliases });
+        }
+
+        private static void ResolveAlias(JObject args, string parameter, Dictionary<string, string> aliases)
+        {
+            var value = Optional(args, parameter);
+            if (value == null || !value.StartsWith("@", StringComparison.Ordinal)) return;
+            if (!aliases.TryGetValue(value.Substring(1), out var id))
+                throw new ArgumentException("Unknown batch alias: " + value);
+            args[parameter] = id;
         }
 
         private static object Begin(string path)
@@ -214,11 +385,25 @@ namespace Lumerith.GroupGraph.Mcp.Editor
         }
         private static object Fields(Session session, string id)
         {
+            var context = Context(session);
             var fields = session.Graph != null ? session.Graph.Fields(id) : session.Group.Fields(id);
-            return fields.Select(field => new { name = field.Name, display_name = field.DisplayName, property_type = field.PropertyType.ToString(),
-                value_type = field.ValueType?.FullName, writable = field.IsWritable,
-                enum_values = field.ValueType != null && field.ValueType.IsEnum ? Enum.GetNames(field.ValueType) : null,
-                value = FieldValue(session, id, field) }).ToArray();
+            return fields.Select(field =>
+            {
+                var fieldContext = new GroupGraphMcpFieldContext(context, id, field);
+                var adapter = FindAdapter(fieldContext);
+                return new { name = field.Name, display_name = field.DisplayName, property_type = field.PropertyType.ToString(),
+                    value_type = field.ValueType?.FullName, writable = adapter != null || field.IsWritable,
+                    enum_values = field.ValueType != null && field.ValueType.IsEnum ? Enum.GetNames(field.ValueType) : null,
+                    value = adapter != null ? adapter.Read(fieldContext) : FieldValue(session, id, field),
+                    value_schema = adapter?.ValueSchema(fieldContext), metadata = adapter?.Describe(fieldContext) };
+            }).ToArray();
+        }
+        private static IGroupGraphMcpFieldAdapter FindAdapter(GroupGraphMcpFieldContext context)
+        {
+            var matches = FieldAdapters.Where(adapter => adapter.CanHandle(context)).ToArray();
+            if (matches.Length > 1)
+                throw new InvalidOperationException("Multiple MCP field adapters match " + context.Field.Name);
+            return matches.SingleOrDefault();
         }
         private static object FieldValue(Session session, string id, EditableFieldInfo field)
         {
@@ -235,9 +420,42 @@ namespace Lumerith.GroupGraph.Mcp.Editor
         private static void SetField(Session session, JObject args)
         {
             var id = Required(args, "item_id"); var name = Required(args, "field");
-            var fields = session.Graph != null ? session.Graph.Fields(id) : session.Group.Fields(id);
-            var field = fields.SingleOrDefault(item => item.Name == name && item.IsWritable) ?? throw new ArgumentException("Field is absent or not supported for writing.");
-            var raw = Required(args, "value_json"); var token = JToken.Parse(raw);
+            if (args.Property("value") != null && args.Property("value_json") != null)
+                throw new ArgumentException("Specify either value or value_json.");
+            var token = args.Property("value") != null ? args["value"] : JToken.Parse(Required(args, "value_json"));
+            WriteField(session, id, name, token);
+        }
+
+        public static void WriteField(string sessionId, string itemId, string fieldName, JToken value) =>
+            WriteField(FindSession(sessionId), itemId, fieldName, value ?? JValue.CreateNull());
+
+        private static void WriteField(Session session, string id, string name, JToken token)
+        {
+            var fieldContext = Context(session).Field(id, name);
+            var field = fieldContext.Field;
+            var adapter = FindAdapter(fieldContext);
+            if (adapter != null)
+            {
+                adapter.Validate(fieldContext, token);
+                adapter.Write(fieldContext, token);
+            }
+            else
+            {
+                if (!field.IsWritable) throw new ArgumentException("Field is not supported for writing.");
+                fieldContext.SetValue(ParseFieldValue(field, token));
+            }
+            session.Changes.Add("Set " + id + "." + name + " to " + token.ToString(Formatting.None));
+        }
+
+        public static JToken ReadAdaptedField(string sessionId, string itemId, string fieldName)
+        {
+            var fieldContext = Context(FindSession(sessionId)).Field(itemId, fieldName);
+            var adapter = FindAdapter(fieldContext) ?? throw new ArgumentException("No field adapter matches " + fieldName);
+            return adapter.Read(fieldContext);
+        }
+
+        private static object ParseFieldValue(EditableFieldInfo field, JToken token)
+        {
             object value;
             switch (field.PropertyType)
             {
@@ -259,8 +477,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                 case SerializedPropertyType.Color: { var n = Numbers(token, 4); value = new Color(n[0], n[1], n[2], n[3]); break; }
                 default: throw new ArgumentException("Unsupported field type.");
             }
-            if (session.Graph != null) session.Graph.SetField(id, name, value); else session.Group.SetField(id, name, value);
-            session.Changes.Add("Set " + id + "." + name + " to " + token.ToString(Formatting.None));
+            return value;
         }
         private static float[] Numbers(JToken token, int count)
         {

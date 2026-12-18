@@ -18,9 +18,53 @@ namespace Lumerith.GroupGraph.Mcp.Tests
     [Serializable] public abstract class McpNodeBase : NodeData { }
     [Serializable] public sealed class McpNode : McpNodeBase { public int Count = 1; }
     public sealed class McpGraphWindow : GraphEditorBase { protected override Type NodeBaseType => typeof(McpNodeBase); protected override Type DocumentType => typeof(McpTestGraph); }
+    [Serializable] public sealed class McpConflictNode : McpNodeBase { public int Conflict; }
 
     public sealed class McpToolTests
     {
+        private sealed class GroupExtension : IGroupGraphMcpDocumentExtension
+        {
+            public Type DocumentType => typeof(McpTestGroup);
+            public void Validate(GroupGraphMcpSessionContext context) { }
+            public object Preview(GroupGraphMcpSessionContext context) => new { count = context.Group.Entries.Count };
+            public void Commit(GroupGraphMcpSessionContext context) => context.Commit();
+        }
+        private sealed class OtherGroupExtension : IGroupGraphMcpDocumentExtension
+        {
+            public Type DocumentType => typeof(McpTestGroup);
+            public void Validate(GroupGraphMcpSessionContext context) { }
+            public object Preview(GroupGraphMcpSessionContext context) => null;
+            public void Commit(GroupGraphMcpSessionContext context) => context.Commit();
+        }
+        private class ConflictAdapter : IGroupGraphMcpFieldAdapter
+        {
+            public bool CanHandle(GroupGraphMcpFieldContext context) => context.Field.Name == "Conflict" && context.Session.Document is McpTestGraph;
+            public JObject ValueSchema(GroupGraphMcpFieldContext context) => new JObject { ["type"] = "integer" };
+            public object Describe(GroupGraphMcpFieldContext context) => null;
+            public JToken Read(GroupGraphMcpFieldContext context) => JToken.FromObject(context.GetValue());
+            public void Validate(GroupGraphMcpFieldContext context, JToken value) { }
+            public void Write(GroupGraphMcpFieldContext context, JToken value) => context.SetValue(value.Value<int>());
+        }
+        private sealed class OtherConflictAdapter : ConflictAdapter { }
+        private class TestOperation : IGroupGraphMcpOperation
+        {
+            public string Name => "mcp_test.operation";
+            public string Description => "Test registration";
+            public JObject Parameters => new JObject { ["type"] = "object" };
+            public string[] ItemIdArguments => Array.Empty<string>();
+            public bool CanHandle(GroupGraphMcpSessionContext context) => false;
+            public object Execute(GroupGraphMcpSessionContext context, JObject arguments) => null;
+        }
+        private sealed class OtherTestOperation : TestOperation { }
+
+        [Test]
+        public void OperationRegistrationRejectsDifferentOwners()
+        {
+            GroupGraphTool.RegisterOperation(new TestOperation());
+            GroupGraphTool.RegisterOperation(new TestOperation());
+            Assert.Throws<InvalidOperationException>(() => GroupGraphTool.RegisterOperation(new OtherTestOperation()));
+        }
+
         private const string Path = "Assets/GroupGraph_Mcp_Test.asset";
         [TearDown] public void Cleanup() { AssetDatabase.DeleteAsset(Path); }
         private static SuccessResponse Call(JObject args)
@@ -30,6 +74,112 @@ namespace Lumerith.GroupGraph.Mcp.Tests
             return (SuccessResponse)response;
         }
         private static JObject Data(SuccessResponse response) => JObject.FromObject(response.Data);
+        private static string TypeId(Type type) => type.FullName + ", " + type.Assembly.GetName().Name;
+        private static JObject Step(string action, params (string name, JToken value)[] values)
+        {
+            var step = new JObject { ["action"] = action };
+            foreach (var pair in values) step[pair.name] = pair.value;
+            return step;
+        }
+        private static JObject SessionArgs(string action, string id) => new JObject { ["action"] = action, ["session_id"] = id };
+        private static JObject Batch(string id, params JObject[] operations)
+        {
+            var args = SessionArgs("apply_operations", id);
+            args["operations"] = new JArray(operations);
+            return args;
+        }
+
+        [Test]
+        public void GraphBatch_ResolvesAliasesAndPreservesSuccessOnFailure()
+        {
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            AssetDatabase.CreateAsset(graph, Path);
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                JObject Add(string alias) => Step("add_node", ("type_id", TypeId(typeof(McpNode))), ("x", 0), ("y", 5), ("alias", alias));
+                var failed = CommandRegistry.ExecuteCommand("groupgraph", Batch(id, Add("a"), Add("b"),
+                    Step("connect", ("source_id", "@a"), ("target_id", "@b"), ("output_id", "next"), ("input_id", "in")),
+                    Step("set_field", ("item_id", "@a"), ("field", "Count"), ("value", 7)),
+                    Step("rename", ("item_id", "@missing"), ("name", "invalid")), Add("c")), null);
+                Assert.IsInstanceOf<ErrorResponse>(failed);
+                var data = JObject.FromObject(((ErrorResponse)failed).Data);
+                Assert.AreEqual(4, (int)data["failed_index"]);
+                Assert.AreEqual(4, (int)data["completed_count"]);
+                Assert.AreEqual(2, ((JObject)data["aliases"]).Count);
+                Assert.AreEqual(4, ((JArray)data["results"]).Count);
+                Assert.IsEmpty(graph.Nodes);
+                var draft = Data(Call(SessionArgs("inspect", id)));
+                Assert.AreEqual(2, ((JArray)draft["nodes"]).Count);
+                Assert.AreEqual(1, ((JArray)draft["edges"]).Count);
+                string a = (string)data["aliases"]["a"];
+                var fields = SessionArgs("fields", id); fields["item_id"] = a;
+                Assert.AreEqual(7, (int)JToken.FromObject(Call(fields).Data).Single(field => (string)field["name"] == "Count")["value"]);
+                // Lifecycle operations cannot be smuggled into a batch.
+                Assert.IsInstanceOf<ErrorResponse>(CommandRegistry.ExecuteCommand("groupgraph", Batch(id, Step("commit")), null));
+                Assert.IsEmpty(graph.Nodes);
+                Call(SessionArgs("preview", id)); Call(SessionArgs("commit", id)); id = null;
+                Assert.AreEqual(2, graph.Nodes.Count);
+                Assert.AreEqual(7, graph.Nodes.OfType<McpNode>().Single(node => node.Id == a).Count);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
+
+        [Test]
+        public void GroupBatch_UsesDocumentExtensionAndCommitsOrCancels()
+        {
+            GroupGraphTool.RegisterDocumentExtension(new GroupExtension());
+            Assert.Throws<InvalidOperationException>(() => GroupGraphTool.RegisterDocumentExtension(new OtherGroupExtension()));
+            var group = ScriptableObject.CreateInstance<McpTestGroup>();
+            AssetDatabase.CreateAsset(group, Path);
+            var window = DocumentEditorOpening.Open(group, typeof(McpGroupWindow));
+            string id = null;
+            try
+            {
+                string Begin() => (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    id = Begin();
+                    var result = Data(Call(Batch(id,
+                        Step("insert_entry", ("type_id", TypeId(typeof(McpWait))), ("index", 0), ("alias", "wait")),
+                        Step("set_field", ("item_id", "@wait"), ("field", "Seconds"), ("value", 3.5)),
+                        Step("rename", ("item_id", "@wait"), ("name", "@literal")))));
+                    Assert.AreEqual(3, (int)result["completed_count"]);
+                    Assert.IsEmpty(group.Entries);
+                    Assert.AreEqual(1, (int)Data(Call(SessionArgs("preview", id)))["extension"]["count"]);
+                    Call(SessionArgs(attempt == 0 ? "cancel" : "commit", id)); id = null;
+                }
+                Assert.AreEqual(3.5f, ((McpWait)group.Entries.Single()).Seconds);
+                Assert.AreEqual("@literal", group.Entries.Single().Name);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
+
+        [Test]
+        public void MatchingFieldAdapterConflictIsReported()
+        {
+            GroupGraphTool.RegisterFieldAdapter(new ConflictAdapter());
+            GroupGraphTool.RegisterFieldAdapter(new OtherConflictAdapter());
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            AssetDatabase.CreateAsset(graph, Path);
+            var node = new McpConflictNode(); graph.AddNode(node);
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                var fields = SessionArgs("fields", id); fields["item_id"] = node.Id;
+                var result = CommandRegistry.ExecuteCommand("groupgraph", fields, null);
+                Assert.IsInstanceOf<ErrorResponse>(result);
+                StringAssert.Contains("Multiple MCP field adapters", ((ErrorResponse)result).Error);
+                var write = Step("set_field", ("session_id", id), ("item_id", node.Id), ("field", "Conflict"), ("value_json", "4"));
+                Assert.IsInstanceOf<ErrorResponse>(CommandRegistry.ExecuteCommand("groupgraph", write, null));
+                Assert.AreEqual(0, node.Conflict);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
 
         [Test]
         public void GraphCommandsUseSlotRulesAndRejectStaleCommit()
