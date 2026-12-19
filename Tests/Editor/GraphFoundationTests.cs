@@ -747,6 +747,33 @@ namespace Lumerith.GroupGraph.Tests
         }
 
         [Test]
+        public void GraphWindowValidationCacheInvalidatesOnEditAndRefresh()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            var window = ScriptableObject.CreateInstance<TestGraphWindow>();
+            try
+            {
+                var node = new DynamicPortNode { Extra = true };
+                var target = new TestNode();
+                graph.AddNode(node); graph.AddNode(target);
+                graph.AddEdge(new GraphEdge(node.Id, "extra", target.Id));
+                window.OpenDocument(graph);
+                var validation = typeof(GraphEditorBase).GetMethod("ValidationIssues", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var first = validation.Invoke(window, null);
+                Assert.AreSame(first, validation.Invoke(window, null));
+                node.Extra = false;
+                EditorUtility.SetDirty(graph);
+                var second = (System.Collections.Generic.IReadOnlyList<GraphIssue>)validation.Invoke(window, null);
+                CollectionAssert.Contains(second.Select(issue => issue.Code), "edge.port.invalid");
+                Assert.AreNotSame(first, second);
+                node.Extra = true;
+                window.OpenDocument(graph);
+                Assert.IsEmpty((System.Collections.Generic.IReadOnlyList<GraphIssue>)validation.Invoke(window, null));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(window); UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
         public void RefreshNodeKeepsOtherViewsAndSelectionAndUpdatesPorts()
         {
             var graph = ScriptableObject.CreateInstance<TestGraph>();
