@@ -12,7 +12,8 @@ namespace Lumerith.GroupGraph.Editor
         public string Id { get; }
         public string Name { get; }
         public bool Exclusive { get; }
-        internal SlotInfo(Slot slot) { Id = slot.Id; Name = slot.Name; Exclusive = slot.Exclusive; }
+        internal SlotInfo(NodeData node, Slot slot, bool isInput)
+        { Id = slot.Id; Name = slot.Name; Exclusive = node.IsSlotExclusive(slot, isInput); }
     }
 
     public sealed class NodeInfo
@@ -26,8 +27,8 @@ namespace Lumerith.GroupGraph.Editor
         internal NodeInfo(NodeData node)
         {
             Id = node.Id; Type = node.GetType(); Title = node.Title; Position = node.Position;
-            Inputs = (node.InputSlots ?? Array.Empty<Slot>()).Where(slot => slot != null).Select(slot => new SlotInfo(slot)).ToArray();
-            Outputs = (node.OutputSlots ?? Array.Empty<Slot>()).Where(slot => slot != null).Select(slot => new SlotInfo(slot)).ToArray();
+            Inputs = (node.InputSlots ?? Array.Empty<Slot>()).Where(slot => slot != null).Select(slot => new SlotInfo(node, slot, true)).ToArray();
+            Outputs = (node.OutputSlots ?? Array.Empty<Slot>()).Where(slot => slot != null).Select(slot => new SlotInfo(node, slot, false)).ToArray();
         }
     }
 
@@ -275,7 +276,9 @@ namespace Lumerith.GroupGraph.Editor
         protected override void ValidateDraft()
         {
             if (ManagedReferenceSafety.HasMissing(Draft)) throw new InvalidOperationException(ManagedReferenceSafety.Describe(Draft));
-            var issue = GraphValidation.Validate(Draft).FirstOrDefault(item => item.Code == "node.missing" || item.Code == "node.id.empty" || item.Code == "node.id.duplicate");
+            var issue = GraphValidation.Validate(Draft).FirstOrDefault(item =>
+                item.Code == "node.missing" || item.Code == "node.id.empty" || item.Code == "node.id.duplicate" ||
+                item.Code == "edge.output.exclusive" || item.Code == "edge.input.exclusive" || item.Code == "edge.self");
             if (issue != null) throw new InvalidOperationException(issue.Message);
         }
     }
@@ -339,9 +342,10 @@ namespace Lumerith.GroupGraph.Editor
             if (!CanConnect(from, output, to, input, policy)) throw new InvalidOperationException("Connection is not permitted.");
             if (graph.Edges.Any(edge => edge != null && edge.SourceId == from.Id && edge.Port == output && edge.TargetId == to.Id && edge.TargetPort == input))
                 throw new InvalidOperationException("Connection already exists.");
-            var outputSlot = SlotConnections.Find(from, false, output); var inputSlot = SlotConnections.Find(to, true, input);
+            bool outputExclusive = from.IsSlotExclusive(SlotConnections.Find(from, false, output), false);
+            bool inputExclusive = to.IsSlotExclusive(SlotConnections.Find(to, true, input), true);
             foreach (var edge in graph.Edges.Where(edge => edge != null &&
-                (outputSlot.Exclusive && edge.SourceId == from.Id && edge.Port == output || inputSlot.Exclusive && edge.TargetId == to.Id && edge.TargetPort == input)).ToArray())
+                (outputExclusive && edge.SourceId == from.Id && edge.Port == output || inputExclusive && edge.TargetId == to.Id && edge.TargetPort == input)).ToArray())
                 graph.RemoveEdge(edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort);
             graph.AddEdge(new GraphEdge(from.Id, output, to.Id, input));
         }

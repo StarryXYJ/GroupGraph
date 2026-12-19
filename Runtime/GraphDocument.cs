@@ -52,8 +52,16 @@ namespace Lumerith.GroupGraph
         public const string DefaultInputId = "in";
         private static readonly Slot[] DefaultInputs = { new Slot(DefaultInputId, "In") };
         public virtual IEnumerable<Slot> InputSlots => DefaultInputs;
+        // A node family may require every output to be exclusive, even when a
+        // derived node supplies its own Slot instances.
+        protected virtual bool AllOutputSlotsExclusive => false;
+        public bool IsSlotExclusive(Slot slot, bool isInput)
+        {
+            if (slot == null) throw new ArgumentNullException(nameof(slot));
+            return slot.Exclusive || !isInput && AllOutputSlotsExclusive;
+        }
         // The legacy OutputPorts override remains supported for existing consumers.
-        public virtual IEnumerable<Slot> OutputSlots => OutputPorts?.Select(id => new Slot(id, id));
+        public virtual IEnumerable<Slot> OutputSlots => OutputPorts?.Select(id => new Slot(id, id, exclusive: AllOutputSlotsExclusive));
     }
 
     [Serializable]
@@ -118,11 +126,28 @@ namespace Lumerith.GroupGraph
         [SerializeReference] private List<EntryData> _entries = new List<EntryData>();
         public int Version => _version;
         public IReadOnlyList<EntryData> Entries => _entries;
-        public void AddEntry(EntryData entry) { if (entry == null) throw new ArgumentNullException(nameof(entry)); _entries.Add(entry); }
-        public void InsertEntry(int index, EntryData entry) { if (entry == null) throw new ArgumentNullException(nameof(entry)); _entries.Insert(index, entry); }
+        private void ValidateNewEntry(EntryData entry)
+        {
+            if (entry == null) throw new ArgumentNullException(nameof(entry));
+            if (string.IsNullOrWhiteSpace(entry.Id) || _entries.Exists(existing => existing != null && existing.Id == entry.Id))
+                throw new ArgumentException("Entry ID must be nonempty and unique.", nameof(entry));
+        }
+        public void AddEntry(EntryData entry)
+        {
+            ValidateNewEntry(entry);
+            _entries.Add(entry);
+        }
+        public void InsertEntry(int index, EntryData entry)
+        {
+            ValidateNewEntry(entry);
+            _entries.Insert(index, entry);
+        }
         public void RemoveEntryAt(int index) => _entries.RemoveAt(index);
         public void MoveEntry(int from, int to)
         {
+            if (from < 0 || from >= _entries.Count) throw new ArgumentOutOfRangeException(nameof(from));
+            if (to < 0 || to >= _entries.Count) throw new ArgumentOutOfRangeException(nameof(to));
+            if (from == to) return;
             var entry = _entries[from];
             _entries.RemoveAt(from);
             _entries.Insert(to, entry);

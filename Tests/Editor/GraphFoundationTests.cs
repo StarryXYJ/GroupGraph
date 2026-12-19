@@ -360,6 +360,76 @@ namespace Lumerith.GroupGraph.Tests
         }
 
         [Test]
+        public void ValidationReportsExclusiveInputWithoutDeletingExistingEdges()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var first = new SlotTestNode();
+                var second = new SlotTestNode();
+                var target = new SlotTestNode();
+                graph.AddNode(first); graph.AddNode(second); graph.AddNode(target);
+                graph.AddEdge(new GraphEdge(first.Id, "out", target.Id, "first"));
+                graph.AddEdge(new GraphEdge(second.Id, "out", target.Id, "first"));
+                Assert.AreEqual(2, graph.Edges.Count);
+                CollectionAssert.Contains(GraphValidation.Validate(graph).Select(issue => issue.Code), "edge.input.exclusive");
+                using (var edit = new GraphEditSession(graph, typeof(TestNodeBase)))
+                {
+                    Assert.Throws<InvalidOperationException>(edit.ValidateCommit);
+                    edit.Disconnect(second.Id, "out", target.Id, "first");
+                    edit.ValidateCommit();
+                }
+                Assert.AreEqual(2, graph.Edges.Count);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void ValidationReportsSelfConnectionsAndRequiresRepairBeforeCommit()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var node = new TestNode();
+                graph.AddNode(node);
+                graph.AddEdge(new GraphEdge(node.Id, "next", node.Id));
+                Assert.IsFalse(SlotConnections.CanConnect(node, "next", node, "in"));
+                CollectionAssert.Contains(GraphValidation.Validate(graph).Select(issue => issue.Code), "edge.self");
+                Assert.AreEqual(1, graph.Edges.Count);
+                using (var edit = new GraphEditSession(graph, typeof(TestNodeBase)))
+                {
+                    Assert.Throws<InvalidOperationException>(edit.ValidateCommit);
+                    edit.Disconnect(node.Id, "next", node.Id, "in");
+                    edit.ValidateCommit();
+                }
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
+        public void OrdinaryOutputCanStillConnectToMultipleTargets()
+        {
+            var graph = ScriptableObject.CreateInstance<TestGraph>();
+            try
+            {
+                var source = new TestNode();
+                var first = new TestNode();
+                var second = new TestNode();
+                graph.AddNode(source); graph.AddNode(first); graph.AddNode(second);
+                using (var edit = new GraphEditSession(graph, typeof(TestNodeBase)))
+                {
+                    Assert.IsFalse(edit.Nodes.Single(node => node.Id == source.Id).Outputs.Single().Exclusive);
+                    edit.Connect(source.Id, "next", first.Id, "in");
+                    edit.Connect(source.Id, "next", second.Id, "in");
+                    Assert.AreEqual(2, edit.Edges.Count);
+                    Assert.IsEmpty(edit.Issues);
+                    edit.ValidateCommit();
+                }
+            }
+            finally { UnityEngine.Object.DestroyImmediate(graph); }
+        }
+
+        [Test]
         public void CopyGraphPreservesInputSlotAndRejectsInvalidSlotRules()
         {
             var source = ScriptableObject.CreateInstance<TestGraph>();
@@ -750,6 +820,60 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.IsInstanceOf<CategorizedTestEntryInspector>(registry.GetMethod("Find").Invoke(null, new object[] { typeof(CategorizedTestEntry) }));
             }
             finally { UnityEngine.Object.DestroyImmediate(provider); }
+        }
+
+        [Test]
+        public void GroupDocumentRejectsInvalidEntryIdentitiesWithoutChangingEntries()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry();
+                var second = new TestEntry();
+                group.AddEntry(first);
+                group.InsertEntry(1, second);
+
+                var idField = typeof(EntryData).GetField("_id", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var duplicate = new TestEntry();
+                idField.SetValue(duplicate, first.Id);
+                var missing = new TestEntry();
+                idField.SetValue(missing, " ");
+
+                Assert.Throws<ArgumentNullException>(() => group.AddEntry(null));
+                Assert.Throws<ArgumentNullException>(() => group.InsertEntry(0, null));
+                Assert.Throws<ArgumentException>(() => group.AddEntry(first));
+                Assert.Throws<ArgumentException>(() => group.InsertEntry(0, duplicate));
+                Assert.Throws<ArgumentException>(() => group.AddEntry(missing));
+                Assert.Throws<ArgumentException>(() => group.InsertEntry(1, missing));
+                Assert.Throws<ArgumentOutOfRangeException>(() => group.InsertEntry(3, new TestEntry()));
+                CollectionAssert.AreEqual(new[] { first, second }, group.Entries);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
+        [Test]
+        public void GroupDocumentValidatesMoveIndicesBeforeRemovingTheEntry()
+        {
+            var group = ScriptableObject.CreateInstance<TestGroup>();
+            try
+            {
+                var first = new TestEntry();
+                var second = new TestEntry();
+                var third = new TestEntry();
+                group.AddEntry(first); group.AddEntry(second); group.AddEntry(third);
+                Assert.Throws<ArgumentOutOfRangeException>(() => group.MoveEntry(-1, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => group.MoveEntry(3, 1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => group.MoveEntry(0, -1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => group.MoveEntry(0, 3));
+                CollectionAssert.AreEqual(new[] { first, second, third }, group.Entries);
+                group.MoveEntry(0, 0);
+                CollectionAssert.AreEqual(new[] { first, second, third }, group.Entries);
+                group.MoveEntry(0, 2);
+                CollectionAssert.AreEqual(new[] { second, third, first }, group.Entries);
+                group.MoveEntry(2, 0);
+                CollectionAssert.AreEqual(new[] { first, second, third }, group.Entries);
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
         }
 
         [Test]

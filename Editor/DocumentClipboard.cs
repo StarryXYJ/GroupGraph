@@ -79,8 +79,8 @@ namespace Lumerith.GroupGraph.Editor
                     if (edge == null || !lookup.TryGetValue(edge.SourceId, out var source) || !lookup.TryGetValue(edge.TargetId, out var target) ||
                         !SlotConnections.CanConnect(source, edge.Port, target, edge.TargetPort) || (canConnect != null && !canConnect(source, edge.Port, target)) ||
                         !connections.Add((edge.SourceId, edge.Port, edge.TargetId, edge.TargetPort)) ||
-                        SlotConnections.Find(source, false, edge.Port).Exclusive && !occupiedOutputs.Add((edge.SourceId, edge.Port)) ||
-                        SlotConnections.Find(target, true, edge.TargetPort).Exclusive && !occupiedInputs.Add((edge.TargetId, edge.TargetPort)))
+                        source.IsSlotExclusive(SlotConnections.Find(source, false, edge.Port), false) && !occupiedOutputs.Add((edge.SourceId, edge.Port)) ||
+                        target.IsSlotExclusive(SlotConnections.Find(target, true, edge.TargetPort), true) && !occupiedInputs.Add((edge.TargetId, edge.TargetPort)))
                     {
                         Debug.LogWarning("Copied connections are incompatible with the destination graph; paste was cancelled.");
                         return Array.Empty<string>();
