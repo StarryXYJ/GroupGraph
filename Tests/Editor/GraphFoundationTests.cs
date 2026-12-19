@@ -117,8 +117,47 @@ namespace Lumerith.GroupGraph.Tests
             source is MultipleOutputNode && target is TestNode && port == "allowed";
     }
 
+    public sealed class PolicyTestGroup : GroupDocument { }
+    public sealed class ConflictPolicyTestGroup : GroupDocument { }
+    internal class LimitedEntryPolicy : GroupDocumentEditPolicy
+    {
+        public override Type DocumentType => typeof(PolicyTestGroup);
+        public override Type EntryBaseType => typeof(TestEntryBase);
+        public override bool CanCreateEntry(GroupDocument document, Type entryType) =>
+            entryType != typeof(TestEntry) || !document.Entries.OfType<TestEntry>().Any();
+    }
+    internal class ConflictEntryPolicy : LimitedEntryPolicy
+    {
+        public override Type DocumentType => typeof(ConflictPolicyTestGroup);
+    }
+    internal sealed class OtherConflictEntryPolicy : ConflictEntryPolicy { }
+
     public sealed class GraphFoundationTests
     {
+        [Test]
+        public void GroupDocumentPolicySeesDraftAndRejectsConflictingRegistrations()
+        {
+            Assert.Throws<InvalidOperationException>(() => DocumentEditPolicies.FindGroup(typeof(ConflictPolicyTestGroup)));
+            var group = ScriptableObject.CreateInstance<PolicyTestGroup>();
+            try
+            {
+                var entry = new TestEntry();
+                group.AddEntry(entry);
+                var policy = DocumentEditPolicies.FindGroup(typeof(PolicyTestGroup));
+                Assert.IsNotNull(policy);
+                using (var edit = policy.BeginEdit(group))
+                {
+                    Assert.IsFalse(edit.AvailableTypes.Contains(typeof(TestEntry)));
+                    edit.RemoveEntry(entry.Id);
+                    Assert.IsTrue(edit.AvailableTypes.Contains(typeof(TestEntry)));
+                    edit.InsertEntry(typeof(TestEntry), 0);
+                    Assert.IsFalse(edit.AvailableTypes.Contains(typeof(TestEntry)));
+                    Assert.AreEqual(entry.Id, group.Entries.Single().Id);
+                }
+            }
+            finally { UnityEngine.Object.DestroyImmediate(group); }
+        }
+
         [Test]
         public void DocumentWindows_SelectExistingItemsWithoutChangingDocuments()
         {
@@ -499,6 +538,10 @@ namespace Lumerith.GroupGraph.Tests
                 Assert.IsInstanceOf<CategorizedTestEntry>(group.Entries[1]);
                 Assert.AreEqual("Labeled Entry", group.Entries[1].Name);
                 Assert.AreEqual(3, group.Entries.Count);
+                var popups = Resources.FindObjectsOfTypeAll<UnityEditor.Experimental.GraphView.SearchWindow>();
+                Assert.AreEqual(1, popups.Length);
+                window.Close(); window = null;
+                foreach (var popup in popups) Assert.IsTrue(popup == null, "The owning editor must close its search popup.");
             }
             finally { if (window != null) window.Close(); UnityEngine.Object.DestroyImmediate(group); }
         }
@@ -1109,6 +1152,10 @@ namespace Lumerith.GroupGraph.Tests
                 first.Text = "changed";
                 var canPaste = clipboard.GetMethod("CanPasteEntry");
                 Assert.IsFalse((bool)canPaste.Invoke(null, new object[] { token, typeof(OtherNodeBase) }));
+                Func<Type, bool> deny = type => false;
+                Assert.IsFalse((bool)clipboard.GetMethod("CanPasteEntryWithPolicy").Invoke(null, new object[] { token, typeof(TestEntryBase), deny }));
+                Assert.IsNull(clipboard.GetMethod("PasteEntryWithPolicy").Invoke(null, new object[] { token, group, typeof(TestEntryBase), 1, deny }));
+                Assert.AreEqual(2, group.Entries.Count);
                 var newId = (string)clipboard.GetMethod("PasteEntry").Invoke(null, new object[] { token, group, typeof(TestEntryBase), 1 });
                 Assert.AreNotEqual(first.Id, newId);
                 Assert.AreEqual("original", ((TestEntry)group.Entries[1]).Text);

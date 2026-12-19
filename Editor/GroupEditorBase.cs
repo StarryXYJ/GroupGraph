@@ -43,11 +43,14 @@ namespace Lumerith.GroupGraph.Editor
             Repaint();
             return true;
         }
-        public GroupEditSession BeginEdit() => new GroupEditSession(_document, EntryBaseType, CanCreateEntry);
+        private GroupDocumentEditPolicy EditPolicy => _document == null ? null : DocumentEditPolicies.FindGroup(_document.GetType());
+        private Type EffectiveEntryBaseType => EditPolicy?.EntryBaseType ?? EntryBaseType;
+        private bool CanCreateEntryForDocument(Type type) => EditPolicy?.CanCreateEntry(_document, type) ?? CanCreateEntry(type);
+        public GroupEditSession BeginEdit() => EditPolicy?.BeginEdit(_document) ?? new GroupEditSession(_document, EntryBaseType, CanCreateEntry);
         public void OpenDocument(GroupDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected group document type.", nameof(document));
-            if (_document != document) _entryInspectors?.Clear();
+            if (_document != document) { _entrySearch?.CloseWindow(); _entryInspectors?.Clear(); }
             _document = document;
             _serialized = null;
             _list = null;
@@ -61,7 +64,7 @@ namespace Lumerith.GroupGraph.Editor
             Undo.undoRedoPerformed -= OnUndoRedo;
             _entryInspectors?.Clear();
             _entryInspectors = null;
-            if (_entrySearch != null) DestroyImmediate(_entrySearch);
+            if (_entrySearch != null) { _entrySearch.CloseWindow(); DestroyImmediate(_entrySearch); }
             _entrySearch = null;
         }
 
@@ -277,13 +280,13 @@ namespace Lumerith.GroupGraph.Editor
                 var token = DocumentClipboard.CopyEntry(document.Entries[index]);
                 if (token != null) EditorGUIUtility.systemCopyBuffer = token;
             });
-            if (DocumentClipboard.CanPasteEntry(EditorGUIUtility.systemCopyBuffer, EntryBaseType))
+            if (DocumentClipboard.CanPasteEntryWithPolicy(EditorGUIUtility.systemCopyBuffer, EffectiveEntryBaseType, CanCreateEntryForDocument))
                 menu.AddItem(new GUIContent("Paste After"), false, () =>
                 {
                     if (_document != document || ManagedReferenceSafety.HasMissing(document)) return;
                     var index = IndexOfEntry(id);
                     if (index < 0) return;
-                    if (DocumentClipboard.PasteEntry(EditorGUIUtility.systemCopyBuffer, document, EntryBaseType, index + 1) != null)
+                    if (DocumentClipboard.PasteEntryWithPolicy(EditorGUIUtility.systemCopyBuffer, document, EffectiveEntryBaseType, index + 1, CanCreateEntryForDocument) != null)
                     { _serialized.Update(); _list.index = index + 1; _focusListOnNextGUI = true; Repaint(); }
                 });
             else menu.AddDisabledItem(new GUIContent("Paste After"));
@@ -323,12 +326,12 @@ namespace Lumerith.GroupGraph.Editor
                 }
                 evt.Use();
             }
-            else if (paste && DocumentClipboard.CanPasteEntry(EditorGUIUtility.systemCopyBuffer, EntryBaseType))
+            else if (paste && DocumentClipboard.CanPasteEntryWithPolicy(EditorGUIUtility.systemCopyBuffer, EffectiveEntryBaseType, CanCreateEntryForDocument))
             {
                 if (!validate)
                 {
                     int index = _list.index >= 0 && _list.index < _document.Entries.Count ? _list.index + 1 : _document.Entries.Count;
-                    if (DocumentClipboard.PasteEntry(EditorGUIUtility.systemCopyBuffer, _document, EntryBaseType, index) != null)
+                    if (DocumentClipboard.PasteEntryWithPolicy(EditorGUIUtility.systemCopyBuffer, _document, EffectiveEntryBaseType, index, CanCreateEntryForDocument) != null)
                     {
                         _serialized.Update();
                         _list.index = index;
@@ -348,9 +351,9 @@ namespace Lumerith.GroupGraph.Editor
                 _entrySearch = CreateInstance<TypeSearchProvider>();
                 _entrySearch.hideFlags = HideFlags.HideAndDontSave;
             }
-            _entrySearch.ConfigureEntries(TypeDiscovery.ConcreteTypes(EntryBaseType).Where(type => typeof(EntryData).IsAssignableFrom(type) && CanCreateEntry(type)), type =>
+            _entrySearch.ConfigureEntries(TypeDiscovery.ConcreteTypes(EffectiveEntryBaseType).Where(type => typeof(EntryData).IsAssignableFrom(type) && CanCreateEntryForDocument(type)), type =>
             {
-                if (_document != document || document == null || !CanCreateEntry(type) || ManagedReferenceSafety.HasMissing(document) || document.Entries.Any(entry => entry == null)) return;
+                if (_document != document || document == null || !CanCreateEntryForDocument(type) || ManagedReferenceSafety.HasMissing(document) || document.Entries.Any(entry => entry == null)) return;
                 int index = document.Entries.Count;
                 if (anchorId != null)
                 {
@@ -370,7 +373,7 @@ namespace Lumerith.GroupGraph.Editor
                 _focusListOnNextGUI = true;
                 Repaint();
             });
-            SearchWindow.Open(new SearchWindowContext(screenPosition), _entrySearch);
+            _entrySearch.OpenWindow(new SearchWindowContext(screenPosition));
         }
 
         private void OnUndoRedo()

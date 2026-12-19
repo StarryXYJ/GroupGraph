@@ -116,12 +116,18 @@ namespace Lumerith.GroupGraph.Editor
             finally { UnityEngine.Object.DestroyImmediate(source); }
         }
 
-        public static bool CanPasteEntry(string token, Type entryBaseType) =>
-            _entry != null && _entry.Entry != null && token == _token && entryBaseType != null && entryBaseType.IsInstanceOfType(_entry.Entry);
+        public static bool CanPasteEntry(string token, Type entryBaseType) => CanPasteEntryWithPolicy(token, entryBaseType, null);
 
-        public static string PasteEntry(string token, GroupDocument document, Type entryBaseType, int index)
+        public static bool CanPasteEntryWithPolicy(string token, Type entryBaseType, Func<Type, bool> canCreateEntry) =>
+            _entry != null && _entry.Entry != null && token == _token && entryBaseType != null && entryBaseType.IsInstanceOfType(_entry.Entry)
+            && (canCreateEntry == null || canCreateEntry(_entry.Entry.GetType()));
+
+        public static string PasteEntry(string token, GroupDocument document, Type entryBaseType, int index) =>
+            PasteEntryWithPolicy(token, document, entryBaseType, index, null);
+
+        public static string PasteEntryWithPolicy(string token, GroupDocument document, Type entryBaseType, int index, Func<Type, bool> canCreateEntry)
         {
-            if (document == null || ManagedReferenceSafety.HasMissing(document) || !CanPasteEntry(token, entryBaseType) || index < 0 || index > document.Entries.Count || document.Entries.Any(entry => entry == null)) return null;
+            if (document == null || ManagedReferenceSafety.HasMissing(document) || !CanPasteEntryWithPolicy(token, entryBaseType, canCreateEntry) || index < 0 || index > document.Entries.Count || document.Entries.Any(entry => entry == null)) return null;
             var clone = UnityEngine.Object.Instantiate(_entry);
             clone.hideFlags = HideFlags.HideAndDontSave;
             try

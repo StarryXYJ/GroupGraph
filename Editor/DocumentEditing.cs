@@ -233,6 +233,12 @@ namespace Lumerith.GroupGraph.Editor
             _policy = policy;
             _canCreateNode = canCreateNode;
         }
+        internal GraphEditSession(GraphDocument document, GraphDocumentEditPolicy policy)
+            : this(document, policy.NodeBaseType)
+        {
+            _canCreateNode = type => policy.CanCreateNode(Draft, type);
+            _policy = (source, output, target) => policy.CanConnect(Draft, source, output, target);
+        }
         public IReadOnlyList<Type> AvailableTypes => _canCreateNode == null
             ? TypeDiscovery.ConcreteTypes(_nodeFamily)
             : TypeDiscovery.ConcreteTypes(_nodeFamily).Where(_canCreateNode).ToArray();
@@ -293,6 +299,11 @@ namespace Lumerith.GroupGraph.Editor
             if (entryFamily == null || !typeof(EntryData).IsAssignableFrom(entryFamily)) { Dispose(); throw new ArgumentException("Expected an EntryData family.", nameof(entryFamily)); }
             _entryFamily = entryFamily;
             _canCreateEntry = canCreateEntry;
+        }
+        internal GroupEditSession(GroupDocument document, GroupDocumentEditPolicy policy)
+            : this(document, policy.EntryBaseType)
+        {
+            _canCreateEntry = type => policy.CanCreateEntry(Draft, type);
         }
         public IReadOnlyList<Type> AvailableTypes => _canCreateEntry == null ? TypeDiscovery.ConcreteTypes(_entryFamily) : TypeDiscovery.ConcreteTypes(_entryFamily).Where(_canCreateEntry).ToArray();
         public IReadOnlyList<string> EntryIds => Draft.Entries.Select(entry => entry?.Id).ToArray();

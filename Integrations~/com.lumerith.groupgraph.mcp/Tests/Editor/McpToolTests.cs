@@ -16,7 +16,7 @@ namespace Lumerith.GroupGraph.Mcp.Tests
     [Serializable, EntryMenu("Wait", "Timing")] public sealed class McpWait : McpEntryBase { public float Seconds = 1; }
     public sealed class McpGroupWindow : GroupEditorBase { protected override Type EntryBaseType => typeof(McpEntryBase); protected override Type DocumentType => typeof(McpTestGroup); }
     [Serializable] public abstract class McpNodeBase : NodeData { }
-    [Serializable] public sealed class McpNode : McpNodeBase { public int Count = 1; }
+    [Serializable] public sealed class McpNode : McpNodeBase { public int Count = 1; public McpTestGroup Target; }
     public sealed class McpGraphWindow : GraphEditorBase { protected override Type NodeBaseType => typeof(McpNodeBase); protected override Type DocumentType => typeof(McpTestGraph); }
     [Serializable] public sealed class McpConflictNode : McpNodeBase { public int Conflict; }
 
@@ -87,6 +87,45 @@ namespace Lumerith.GroupGraph.Mcp.Tests
             var args = SessionArgs("apply_operations", id);
             args["operations"] = new JArray(operations);
             return args;
+        }
+
+        [Test]
+        public void ObjectReferenceRoundTripsExactSubasset()
+        {
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            var node = new McpNode();
+            graph.AddNode(node);
+            AssetDatabase.CreateAsset(graph, Path);
+            var first = ScriptableObject.CreateInstance<McpTestGroup>();
+            var second = ScriptableObject.CreateInstance<McpTestGroup>();
+            first.name = "First"; second.name = "Second";
+            AssetDatabase.AddObjectToAsset(first, graph);
+            AssetDatabase.AddObjectToAsset(second, graph);
+            AssetDatabase.SaveAssets();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(second, out string guid, out long localId));
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                var set = SessionArgs("set_field", id);
+                set["item_id"] = node.Id; set["field"] = "Target";
+                set["value_json"] = new JObject { ["guid"] = guid, ["local_file_id"] = localId.ToString(System.Globalization.CultureInfo.InvariantCulture) }.ToString();
+                Call(set);
+                var fields = SessionArgs("fields", id); fields["item_id"] = node.Id;
+                var value = JToken.FromObject(Call(fields).Data).Single(field => (string)field["name"] == "Target")["value"];
+                Assert.AreEqual(guid, (string)value["guid"]);
+                Assert.AreEqual(localId.ToString(System.Globalization.CultureInfo.InvariantCulture), (string)value["local_file_id"]);
+                Assert.IsNull(node.Target);
+                Call(SessionArgs("preview", id));
+                Call(SessionArgs("commit", id)); id = null;
+                Assert.AreSame(second, ((McpNode)graph.Nodes.Single()).Target);
+            }
+            finally
+            {
+                if (id != null) Call(SessionArgs("cancel", id));
+                window.Close();
+            }
         }
 
         [Test]

@@ -8,9 +8,9 @@ MIT, copyright 2026 Lumerith. See [LICENSE](LICENSE). The license applies to thi
 
 Create a graph by deriving a ScriptableObject from `GraphDocument` and serializable node types from a business-specific `NodeData` base. Derive an `EditorWindow` from `GraphEditorBase`, override `NodeBaseType` and `DocumentType`, and annotate the window with `[DocumentEditor(typeof(YourDocument))]`. Double-clicking a matching asset opens its own tab, or focuses its existing tab. New tabs attempt to dock with another graph or group of the same kind first, then with the other kind; Unity controls the final docking placement. Override `InputSlots` and `OutputSlots` to define ports, and optionally use the editor's `CanConnect` for additional graph-wide rules.
 
-Apply `[HideFromGroupGraphMenu]` to a concrete Node or Entry type to hide it from discovery and creation menus. The attribute is not inherited; each concrete type opts in separately. It does not delete or invalidate existing documents, change runtime behavior, or suppress other systems' scans of existing data. Group windows can also override `CanCreateEntry` to apply document-specific creation rules.
+Apply `[HideFromGroupGraphMenu]` to a concrete Node or Entry type to hide it from discovery and creation menus. The attribute is not inherited; each concrete type opts in separately. It does not delete or invalidate existing documents, change runtime behavior, or suppress other systems' scans of existing data. Group windows can also override `CanCreateEntry` to apply document-specific creation rules to the picker, clipboard and window-started sessions.
 
-Override `GraphEditorBase.CanCreateNode` to filter node types in both pickers, clipboard paste, and sessions started through the window. Override `CanCopyNode` to control which existing nodes can be copied. These rules are scoped to the window. Override `GraphDocument.CanRemoveNode` to protect specific nodes in the canvas, edit sessions, and document API. Each hook allows the operation by default.
+Override `GraphEditorBase.CanCreateNode` to filter node types in both pickers, clipboard paste, and sessions started through the window. Override `CanCopyNode` to control which existing nodes can be copied. For rules shared with standalone editing, implement a document edit policy as described below. The window hooks remain available for documents without a registered policy. Override `GraphDocument.CanRemoveNode` to protect specific nodes in the canvas, edit sessions, and document API. Each hook allows the operation by default.
 
 For presentation, a graph window may override `GetNodeColor(NodeData)`, `GetSlotColor(NodeData, Slot, bool isInput)` and `GetEdgeColor(NodeData, Slot, NodeData, Slot)`. Each returns `Color?`; return `null` to use the normal GraphView appearance. Node color applies to its title; slot colors also supply the default colors of connected edges, while an edge color explicitly overrides both ends. A selected edge retains GraphView's selection color. These colors do not change connection rules or document data. If external or runtime state changes, call the protected `RefreshGraphStyles()` from the window to update existing views without rebuilding the graph or changing its selection. `SetNodeIndicator` remains available: its color takes precedence over the node color while the indicator is shown, and clearing it restores the node color. Group windows can override `DrawEntryDecoration` for entry-row decoration.
 
@@ -37,10 +37,24 @@ For shared static definitions the predicate receives the owning node as an argum
 
 ### Editor integration API
 
-`GraphEditSession` and `GroupEditSession` are Editor-only, transport-independent APIs for integrations and batch editing. Prefer `window.BeginEdit()` when an editor window is available. It supplies the node or entry family and, for graphs, the window's creation and connection policies. A standalone graph session can receive those policies explicitly. `TypeDiscovery` returns eligible concrete types, and a session's `AvailableTypes` reflects its own creation policy. Session `Nodes`/`Entries`, graph `Edges`/`Issues`, `Fields` and `GetField` expose the draft, and `PreviewJson()` provides a Unity serialized preview. These are C# APIs, not an MCP server or a stable cross-project wire format.
+`GraphEditSession` and `GroupEditSession` are Editor-only, transport-independent APIs for integrations and batch editing. Implement `GraphDocumentEditPolicy` or `GroupDocumentEditPolicy` in an Editor assembly to share a document type's editing rules between its window and standalone sessions. For a concrete document type, one non-abstract policy with a parameterless constructor can be discovered through `DocumentEditPolicies.FindGraph` or `FindGroup`. Policies receive the current document (the draft in a session). The policy is authoritative when present. Otherwise `window.BeginEdit()` uses the existing window hooks, and standalone sessions can still receive explicit callbacks. `TypeDiscovery` returns eligible concrete types, and a session's `AvailableTypes` reflects its own creation policy. Session `Nodes`/`Entries`, graph `Edges`/`Issues`, `Fields` and `GetField` expose the draft, and `PreviewJson()` provides a Unity serialized preview. These are C# APIs, not an MCP server or a stable cross-project wire format.
+
+For example, a business graph can enforce a unique Start node in its window and in draft sessions:
 
 ```csharp
-using (var edit = graphWindow.BeginEdit())
+public sealed class MyGraphEditPolicy : GraphDocumentEditPolicy
+{
+    public override Type DocumentType => typeof(MyGraph);
+    public override Type NodeBaseType => typeof(MyNode);
+    public override bool CanCreateNode(GraphDocument document, Type nodeType) =>
+        nodeType != typeof(MyStartNode) || !document.Nodes.OfType<MyStartNode>().Any();
+}
+```
+
+The policy is discovered automatically. The integration can start a standalone session from the registered policy without opening an editor window.
+
+```csharp
+using (var edit = DocumentEditPolicies.FindGraph(typeof(MyGraph)).BeginEdit(graph))
 {
     var a = edit.AddNode(typeof(MyStartNode), new Vector2(20, 20));
     var b = edit.AddNode(typeof(MyActionNode), new Vector2(250, 20));
@@ -51,11 +65,11 @@ using (var edit = graphWindow.BeginEdit())
 }
 ```
 
-Each session edits a temporary clone. Disposing without committing discards it. Commit checks that the original has not changed since the session began, checks identity, missing managed references and exclusive-port capacity, then applies the draft as one Undo operation; a stale session must be reopened. Connections use the same Slot and optional window policy as the graph editor and replace exclusive connections. Changing a dynamic Slot may leave a saved edge unresolved; `Issues` reports it without deleting data. Existing over-capacity edges and self-connections must be repaired before committing. The low-level `GraphDocument.AddEdge` can still load or construct raw graph data; use `GraphValidation.Validate` to diagnose it. Group sessions can insert, rename, move and remove entries. Currently field access supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object reference fields; other field types appear in metadata as unsupported. Object references on persistent assets must point to persistent objects. Consumers should inspect `EditableFieldInfo.IsWritable` and `ValueType` rather than guessing. Custom drawers and business-specific field validation are not automatically invoked; integrations must supply additional validation where required. `PreviewJson()` is a full draft snapshot, not a semantic change list.
+Each session edits a temporary clone. Disposing without committing discards it. Commit checks that the original has not changed since the session began, checks identity, missing managed references and exclusive-port capacity, then applies the draft as one Undo operation; a stale session must be reopened. Connections use the same Slot and document edit policy (or legacy window policy) as the graph editor and replace exclusive connections. Changing a dynamic Slot may leave a saved edge unresolved; `Issues` reports it without deleting data. Existing over-capacity edges and self-connections must be repaired before committing. The low-level `GraphDocument.AddEdge` can still load or construct raw graph data; use `GraphValidation.Validate` to diagnose it. Group sessions can insert, rename, move and remove entries. Currently field access supports top-level visible bool, int, float, string, Vector2/3/4, Color, int-backed enum and compatible Unity object reference fields; other field types appear in metadata as unsupported. Object references on persistent assets must point to persistent objects. Consumers should inspect `EditableFieldInfo.IsWritable` and `ValueType` rather than guessing. Custom drawers and business-specific field validation are not automatically invoked; integrations must supply additional validation where required. `PreviewJson()` is a full draft snapshot, not a semantic change list.
 
 `GroupDocument.AddEntry` and `InsertEntry` require a nonempty, unique Entry ID within the group. `MoveEntry(from, to)` uses zero-based indices and the final destination index within the existing list. Invalid indices throw before changing the list, and moving to the same index is a no-op.
 
-Slot and window connection predicates can run multiple times and should be side-effect free. The nodes passed to a session policy belong to the draft; a policy that independently reads the window's original `Document` will see the original state, not staged edits. Such graph-wide policies need a draft-aware integration before they can reliably validate multi-step sessions.
+Slot and document connection predicates can run multiple times and should be side-effect free. A registered policy receives the current draft and its nodes in an edit session. In the window, connected-node search can evaluate candidates before they have been added to the document. Legacy window hooks that read the window's `Document` retain their original behavior.
 
 An optional [MCP for Unity integration](Integrations~/com.lumerith.groupgraph.mcp/README.md) exposes these editor sessions as a Coplay MCP custom tool. It is installed separately and does not add MCP dependencies to the core package.
 

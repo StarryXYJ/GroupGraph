@@ -60,14 +60,19 @@ namespace Lumerith.GroupGraph.Editor
             _indicatorColor = color;
             _canvas?.RefreshIndicators();
         }
-        public GraphEditSession BeginEdit() => new GraphEditSession(_document, NodeBaseType, CanConnect, CanCreateNode);
+        private GraphDocumentEditPolicy EditPolicy => _document == null ? null : DocumentEditPolicies.FindGraph(_document.GetType());
+        private Type EffectiveNodeBaseType => EditPolicy?.NodeBaseType ?? NodeBaseType;
+        private bool CanCreateNodeForDocument(Type type) => EditPolicy?.CanCreateNode(_document, type) ?? CanCreateNode(type);
+        private bool CanConnectForDocument(NodeData source, string output, NodeData target) =>
+            EditPolicy?.CanConnect(_document, source, output, target) ?? CanConnect(source, output, target);
+        public GraphEditSession BeginEdit() => EditPolicy?.BeginEdit(_document) ?? new GraphEditSession(_document, NodeBaseType, CanConnect, CanCreateNode);
 
-        private IEnumerable<Type> CreatableNodeTypes() => TypeDiscovery.ConcreteTypes(NodeBaseType)
-            .Where(type => typeof(NodeData).IsAssignableFrom(type) && CanCreateNode(type));
+        private IEnumerable<Type> CreatableNodeTypes() => TypeDiscovery.ConcreteTypes(EffectiveNodeBaseType)
+            .Where(type => typeof(NodeData).IsAssignableFrom(type) && CanCreateNodeForDocument(type));
         public void OpenDocument(GraphDocument document)
         {
             if (document != null && !DocumentType.IsInstanceOfType(document)) throw new ArgumentException("Unexpected graph document type.", nameof(document));
-            if (_document != document) _nodeInspectors?.Clear();
+            if (_document != document) { _nodeSearch?.CloseWindow(); _nodeInspectors?.Clear(); }
             _document = document;
             _selectedId = null;
             titleContent = new GUIContent(document != null ? document.name : "Graph");
@@ -80,7 +85,7 @@ namespace Lumerith.GroupGraph.Editor
             EditorApplication.update -= OnEditorUpdate;
             _nodeInspectors?.Clear();
             _nodeInspectors = null;
-            if (_nodeSearch != null) DestroyImmediate(_nodeSearch);
+            if (_nodeSearch != null) { _nodeSearch.CloseWindow(); DestroyImmediate(_nodeSearch); }
             _nodeSearch = null;
         }
 
@@ -176,11 +181,11 @@ namespace Lumerith.GroupGraph.Editor
                     ? null : DocumentClipboard.CopyGraph(_graph, elements.OfType<NodeView>()
                         .Where(node => _owner.CanCopyNode(node.Data)).Select(node => node.Data.Id));
                 canPasteSerializedData = data => _graph != null && !_owner.HasMissingNodes() &&
-                    DocumentClipboard.CanPasteGraph(data, _owner.NodeBaseType, _owner.CanCreateNode);
+                    DocumentClipboard.CanPasteGraph(data, _owner.EffectiveNodeBaseType, _owner.CanCreateNodeForDocument);
                 unserializeAndPaste = (operation, data) =>
                 {
                     if (_graph == null || _owner.HasMissingNodes()) return;
-                    var pasted = DocumentClipboard.PasteGraph(data, _graph, _owner.NodeBaseType, _owner.CanConnect, _owner.CanCreateNode);
+                    var pasted = DocumentClipboard.PasteGraph(data, _graph, _owner.EffectiveNodeBaseType, _owner.CanConnectForDocument, _owner.CanCreateNodeForDocument);
                     if (pasted.Count == 0) return;
                     _owner.Rebuild();
                     ClearSelection();
@@ -297,11 +302,11 @@ namespace Lumerith.GroupGraph.Editor
             }
 
             private bool CanConnect(NodeData from, string output, NodeData to, string input) =>
-                GraphEditing.CanConnect(from, output, to, input, _owner.CanConnect);
+                GraphEditing.CanConnect(from, output, to, input, _owner.CanConnectForDocument);
 
             private void Connect(NodeData from, string output, NodeData to, string input)
             {
-                GraphEditing.Connect(_graph, from, output, to, input, _owner.CanConnect);
+                GraphEditing.Connect(_graph, from, output, to, input, _owner.CanConnectForDocument);
             }
 
             private sealed class EdgeListener : IEdgeConnectorListener
@@ -420,7 +425,7 @@ namespace Lumerith.GroupGraph.Editor
                 {
                     if (_graph != document || _graph == null || _owner.HasMissingNodes()) return;
                     var origin = _graph.Nodes.FirstOrDefault(node => node != null && node.Id == originId);
-                    if (origin == null || !(selected is ConnectionCandidate candidate) || !_owner.CanCreateNode(candidate.Node.GetType())) return;
+                    if (origin == null || !(selected is ConnectionCandidate candidate) || !_owner.CanCreateNodeForDocument(candidate.Node.GetType())) return;
                     var from = direction == Direction.Output ? origin : candidate.Node;
                     var to = direction == Direction.Output ? candidate.Node : origin;
                     var output = direction == Direction.Output ? (string)port.userData : candidate.Port;
@@ -435,12 +440,12 @@ namespace Lumerith.GroupGraph.Editor
                     });
                     _owner.Rebuild();
                 });
-                SearchWindow.Open(new SearchWindowContext(screenPosition), _owner._nodeSearch);
+                _owner._nodeSearch.OpenWindow(new SearchWindowContext(screenPosition));
             }
 
             private void AddNode(Type nodeType, Vector2 position)
             {
-                if (!_owner.CanCreateNode(nodeType)) return;
+                if (!_owner.CanCreateNodeForDocument(nodeType)) return;
                 var node = (NodeData)Activator.CreateInstance(nodeType);
                 node.Title = nodeType.Name;
                 node.Position = position;
@@ -461,7 +466,7 @@ namespace Lumerith.GroupGraph.Editor
                 _owner._nodeSearch.Configure(
                     _owner.CreatableNodeTypes(),
                     nodeType => { if (_graph == document && _graph != null && !_owner.HasMissingNodes()) AddNode(nodeType, position); });
-                SearchWindow.Open(new SearchWindowContext(screenPosition), _owner._nodeSearch);
+                _owner._nodeSearch.OpenWindow(new SearchWindowContext(screenPosition));
             }
 
             private GraphViewChange Changed(GraphViewChange change)

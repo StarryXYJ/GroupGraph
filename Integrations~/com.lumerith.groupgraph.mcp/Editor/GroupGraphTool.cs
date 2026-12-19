@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Lumerith.GroupGraph.Editor;
 using MCPForUnity.Editor.Helpers;
@@ -32,7 +33,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             [ToolParameter("Exact type ID returned by types.", Required = false)] public string type_id { get; set; }
             [ToolParameter("Node or entry ID.", Required = false)] public string item_id { get; set; }
             [ToolParameter("Visible field name returned by fields.", Required = false)] public string field { get; set; }
-            [ToolParameter("JSON-encoded field value. Vectors/colors use arrays; object references use a project asset path or null.", Required = false)] public string value_json { get; set; }
+            [ToolParameter("JSON-encoded field value. Vectors/colors use arrays; object references use a project asset path, a {guid, local_file_id} object, or null.", Required = false)] public string value_json { get; set; }
             [ToolParameter("Entry insertion/reorder index (zero-based).", Required = false)] public int? index { get; set; }
             [ToolParameter("Node position x coordinate.", Required = false)] public float? x { get; set; }
             [ToolParameter("Node position y coordinate.", Required = false)] public float? y { get; set; }
@@ -345,6 +346,18 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             if (Sessions.Count >= MaxSessions) throw new InvalidOperationException("Too many active sessions; commit or cancel one first.");
             var document = AssetDatabase.LoadMainAssetAtPath(path);
             if (!(document is GraphDocument) && !(document is GroupDocument)) throw new ArgumentException("Asset path must identify a GroupGraph graph or group asset.");
+            var session = new Session { Path = path, LastUsed = EditorApplication.timeSinceStartup };
+            if (document is GraphDocument graphDocument)
+                session.Graph = DocumentEditPolicies.FindGraph(document.GetType())?.BeginEdit(graphDocument);
+            else if (document is GroupDocument groupDocument)
+                session.Group = DocumentEditPolicies.FindGroup(document.GetType())?.BeginEdit(groupDocument);
+            if (session.Graph == null && session.Group == null) BeginWithEditor(document, session);
+            var id = Guid.NewGuid().ToString("N"); Sessions.Add(id, session);
+            return new SuccessResponse("Editing session opened; changes stay in a draft until commit.", new { session_id = id, asset_path = path, kind = session.Graph != null ? "graph" : "group" });
+        }
+
+        private static void BeginWithEditor(UnityEngine.Object document, Session session)
+        {
             var windows = Resources.FindObjectsOfTypeAll<EditorWindow>().Where(window =>
                 window is GraphEditorBase graph && graph.Document == document || window is GroupEditorBase group && group.Document == document).ToArray();
             if (windows.Length == 0)
@@ -356,11 +369,8 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                 windows = new[] { DocumentEditorOpening.Open(document, types[0]) };
             }
             if (windows.Length != 1) throw new InvalidOperationException("More than one editor window is open for this asset; close the extra windows.");
-            var session = new Session { Path = path, LastUsed = EditorApplication.timeSinceStartup };
             if (windows[0] is GraphEditorBase graphWindow) session.Graph = graphWindow.BeginEdit();
             else session.Group = ((GroupEditorBase)windows[0]).BeginEdit();
-            var id = Guid.NewGuid().ToString("N"); Sessions.Add(id, session);
-            return new SuccessResponse("Editing session opened; changes stay in a draft until commit.", new { session_id = id, asset_path = path, kind = session.Graph != null ? "graph" : "group" });
         }
 
         private static object Types(Session session) => (session.Graph != null ? session.Graph.AvailableTypes : session.Group.AvailableTypes).Select(type =>
@@ -395,7 +405,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                     value_type = field.ValueType?.FullName, writable = adapter != null || field.IsWritable,
                     enum_values = field.ValueType != null && field.ValueType.IsEnum ? Enum.GetNames(field.ValueType) : null,
                     value = adapter != null ? adapter.Read(fieldContext) : FieldValue(session, id, field),
-                    value_schema = adapter?.ValueSchema(fieldContext), metadata = adapter?.Describe(fieldContext) };
+                    value_schema = adapter != null ? adapter.ValueSchema(fieldContext) : field.PropertyType == SerializedPropertyType.ObjectReference ? ObjectReferenceSchema() : null, metadata = adapter?.Describe(fieldContext) };
             }).ToArray();
         }
         private static IGroupGraphMcpFieldAdapter FindAdapter(GroupGraphMcpFieldContext context)
@@ -409,7 +419,13 @@ namespace Lumerith.GroupGraph.Mcp.Editor
         {
             if (!field.IsWritable) return null;
             var value = session.Graph != null ? session.Graph.GetField(id, field.Name) : session.Group.GetField(id, field.Name);
-            if (value is UnityEngine.Object obj) return AssetDatabase.GetAssetPath(obj);
+            if (value is UnityEngine.Object obj)
+            {
+                if (AssetDatabase.IsMainAsset(obj)) return AssetDatabase.GetAssetPath(obj);
+                if (AssetDatabase.TryGetGUIDAndLocalFileIdentifier(obj, out string guid, out long localId))
+                    return new { guid, local_file_id = localId.ToString(CultureInfo.InvariantCulture), asset_path = AssetDatabase.GetAssetPath(obj) };
+                return null;
+            }
             if (value is Enum) return value.ToString();
             if (value is Vector2 v2) return new[] { v2.x, v2.y };
             if (value is Vector3 v3) return new[] { v3.x, v3.y, v3.z };
@@ -467,10 +483,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                     if (token.Type != JTokenType.String || !Enum.IsDefined(field.ValueType, token.Value<string>())) throw new ArgumentException("Expected a named enum value.");
                     value = Enum.Parse(field.ValueType, token.Value<string>()); break;
                 case SerializedPropertyType.ObjectReference:
-                    if (token.Type == JTokenType.Null) { value = null; break; }
-                    if (token.Type != JTokenType.String) throw new ArgumentException("Expected an asset path or null.");
-                    value = AssetDatabase.LoadAssetAtPath(token.Value<string>(), field.ValueType);
-                    if (value == null) throw new ArgumentException("Asset not found or incompatible with field type."); break;
+                    value = ParseObjectReference(field.ValueType, token); break;
                 case SerializedPropertyType.Vector2: { var n = Numbers(token, 2); value = new Vector2(n[0], n[1]); break; }
                 case SerializedPropertyType.Vector3: { var n = Numbers(token, 3); value = new Vector3(n[0], n[1], n[2]); break; }
                 case SerializedPropertyType.Vector4: { var n = Numbers(token, 4); value = new Vector4(n[0], n[1], n[2], n[3]); break; }
@@ -479,6 +492,54 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             }
             return value;
         }
+        private static JObject ObjectReferenceSchema() => new JObject
+        {
+            ["oneOf"] = new JArray(
+                new JObject { ["type"] = "null" },
+                new JObject { ["type"] = "string", ["description"] = "Project asset path" },
+                new JObject
+                {
+                    ["type"] = "object",
+                    ["required"] = new JArray("guid", "local_file_id"),
+                    ["properties"] = new JObject
+                    {
+                        ["guid"] = new JObject { ["type"] = "string" },
+                        ["local_file_id"] = new JObject { ["type"] = "string", ["description"] = "Unity local file ID in decimal" },
+                        ["asset_path"] = new JObject { ["type"] = "string" }
+                    }
+                })
+        };
+
+        private static UnityEngine.Object ParseObjectReference(Type type, JToken token)
+        {
+            if (token.Type == JTokenType.Null) return null;
+            if (token.Type == JTokenType.String)
+                return AssetDatabase.LoadAssetAtPath(token.Value<string>(), type)
+                    ?? throw new ArgumentException("Asset not found or incompatible with field type.");
+            if (!(token is JObject identity) || identity["guid"]?.Type != JTokenType.String ||
+                identity["local_file_id"]?.Type != JTokenType.String ||
+                !long.TryParse(identity["local_file_id"].Value<string>(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long localId))
+                throw new ArgumentException("Expected an asset path, an object with guid and decimal local_file_id, or null.");
+
+            string guid = identity["guid"].Value<string>();
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!string.IsNullOrEmpty(path))
+            {
+                var assets = AssetDatabase.LoadAllAssetsAtPath(path).AsEnumerable();
+                if (AssetDatabase.LoadMainAssetAtPath(path) is GameObject root)
+                    assets = assets.Concat(root.GetComponentsInChildren<Transform>(true).Select(transform => transform.gameObject))
+                        .Concat(root.GetComponentsInChildren<Component>(true));
+                foreach (var asset in assets)
+                {
+                    if (asset != null && type.IsInstanceOfType(asset) &&
+                        AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string assetGuid, out long assetLocalId) &&
+                        string.Equals(guid, assetGuid, StringComparison.OrdinalIgnoreCase) && localId == assetLocalId)
+                        return asset;
+                }
+            }
+            throw new ArgumentException("Asset identity not found or incompatible with field type.");
+        }
+
         private static float[] Numbers(JToken token, int count)
         {
             if (!(token is JArray array) || array.Count != count || array.Any(item => item.Type != JTokenType.Integer && item.Type != JTokenType.Float))

@@ -9,6 +9,36 @@ namespace Lumerith.GroupGraph.Editor
 {
     internal sealed class TypeSearchProvider : ScriptableObject, ISearchWindowProvider
     {
+        private static TypeSearchProvider _activeProvider;
+        private static SearchWindow _activeWindow;
+
+        [InitializeOnLoadMethod]
+        private static void RegisterWindowCleanup()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload += CloseActiveWindow;
+            EditorApplication.quitting += CloseActiveWindow;
+        }
+
+        public void OpenWindow(SearchWindowContext context)
+        {
+            if (!SearchWindow.Open(context, this)) return;
+            _activeProvider = this;
+            _activeWindow = Resources.FindObjectsOfTypeAll<SearchWindow>().SingleOrDefault();
+        }
+
+        public void CloseWindow()
+        {
+            if (ReferenceEquals(_activeProvider, this)) CloseActiveWindow();
+        }
+
+        private static void CloseActiveWindow()
+        {
+            var window = _activeWindow;
+            _activeProvider = null;
+            _activeWindow = null;
+            if (window != null) window.Close();
+        }
+
         private Type[] _types = Array.Empty<Type>();
         private Action<Type> _select;
         private bool _entries;
