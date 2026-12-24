@@ -417,17 +417,49 @@ namespace Lumerith.GroupGraph.Mcp.Editor
         private static object Fields(Session session, string id)
         {
             var context = Context(session);
-            var fields = session.Graph != null ? session.Graph.Fields(id) : session.Group.Fields(id);
+            var fields = VisibleFieldContexts(context, id, null);
             return fields.Select(field =>
             {
-                var fieldContext = new GroupGraphMcpFieldContext(context, id, field);
+                var fieldContext = field;
+                var info = fieldContext.Field;
                 var adapter = FindAdapter(fieldContext);
-                return new { name = field.Name, display_name = field.DisplayName, property_type = field.PropertyType.ToString(),
-                    value_type = field.ValueType?.FullName, writable = adapter != null || field.IsWritable,
-                    enum_values = field.ValueType != null && field.ValueType.IsEnum ? Enum.GetNames(field.ValueType) : null,
-                    value = adapter != null ? adapter.Read(fieldContext) : FieldValue(session, id, field),
-                    value_schema = adapter != null ? adapter.ValueSchema(fieldContext) : DefaultValueSchema(field), metadata = adapter?.Describe(fieldContext) };
+                return new { name = info.Name, display_name = info.DisplayName, property_type = info.PropertyType.ToString(),
+                    value_type = info.ValueType?.FullName, writable = adapter != null || info.IsWritable,
+                    enum_values = info.ValueType != null && info.ValueType.IsEnum ? Enum.GetNames(info.ValueType) : null,
+                    value = adapter != null ? adapter.Read(fieldContext) : FieldValue(session, id, info),
+                    value_schema = adapter != null ? adapter.ValueSchema(fieldContext) : DefaultValueSchema(info), metadata = adapter?.Describe(fieldContext) };
             }).ToArray();
+        }
+
+        private static IEnumerable<GroupGraphMcpFieldContext> VisibleFieldContexts(GroupGraphMcpSessionContext context, string id, string parentPath)
+        {
+            var fields = context.Graph != null ? context.Graph.Fields(id, parentPath) : context.Group.Fields(id, parentPath);
+            foreach (var field in fields)
+            {
+                var fieldContext = new GroupGraphMcpFieldContext(context, id, field);
+                yield return fieldContext;
+                if (field.IsContainer && FindAdapter(fieldContext) == null)
+                    foreach (var child in VisibleFieldContexts(context, id, field.Name)) yield return child;
+            }
+        }
+
+        internal static GroupGraphMcpFieldContext ResolveField(GroupGraphMcpSessionContext context, string id, string path)
+        {
+            var parts = (path ?? "").Split('.');
+            string parentPath = null;
+            GroupGraphMcpFieldContext result = null;
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var fields = context.Graph != null ? context.Graph.Fields(id, parentPath) : context.Group.Fields(id, parentPath);
+                var currentPath = parentPath == null ? parts[index] : parentPath + "." + parts[index];
+                var field = fields.SingleOrDefault(candidate => candidate.Name == currentPath)
+                    ?? throw new ArgumentException("Field is absent: " + path);
+                result = new GroupGraphMcpFieldContext(context, id, field);
+                if (index < parts.Length - 1 && (!field.IsContainer || FindAdapter(result) != null))
+                    throw new ArgumentException("Field is absent: " + path);
+                parentPath = field.Name;
+            }
+            return result;
         }
 
         private static JObject DefaultValueSchema(EditableFieldInfo field)

@@ -47,13 +47,14 @@ namespace Lumerith.GroupGraph.Editor
         public SerializedPropertyType PropertyType { get; }
         public string TypeName { get; }
         public Type ValueType { get; }
+        public bool IsContainer { get; }
         public bool IsWritable => PropertyType == SerializedPropertyType.Boolean || PropertyType == SerializedPropertyType.Integer && TypeName == "int" ||
             PropertyType == SerializedPropertyType.Float && TypeName == "float" || PropertyType == SerializedPropertyType.String || PropertyType == SerializedPropertyType.Vector2 ||
             PropertyType == SerializedPropertyType.Vector3 || PropertyType == SerializedPropertyType.Vector4 || PropertyType == SerializedPropertyType.Color ||
             PropertyType == SerializedPropertyType.Enum && ValueType != null && ValueType.IsEnum && Enum.GetUnderlyingType(ValueType) == typeof(int) ||
             PropertyType == SerializedPropertyType.ObjectReference && ValueType != null && typeof(UnityEngine.Object).IsAssignableFrom(ValueType);
-        internal EditableFieldInfo(SerializedProperty property, Type valueType)
-        { Name = property.name; DisplayName = property.displayName; PropertyType = property.propertyType; TypeName = property.type; ValueType = valueType; }
+        internal EditableFieldInfo(SerializedProperty property, Type valueType, string parentPath)
+        { Name = string.IsNullOrEmpty(parentPath) ? property.name : parentPath + "." + property.name; DisplayName = property.displayName; PropertyType = property.propertyType; TypeName = property.type; ValueType = valueType; IsContainer = property.propertyType == SerializedPropertyType.Generic && !property.isArray; }
     }
 
     /// <summary>An isolated editor transaction. Changes become visible only after Commit.</summary>
@@ -112,39 +113,62 @@ namespace Lumerith.GroupGraph.Editor
 
         protected static SerializedProperty FindVisibleField(SerializedProperty item, string field)
         {
-            var cursor = item.Copy();
-            var end = cursor.GetEndProperty();
-            if (cursor.NextVisible(true))
-                do
-                {
-                    if (SerializedProperty.EqualContents(cursor, end)) break;
-                    if (cursor.name == field && cursor.name != "_title") return cursor.Copy();
-                } while (cursor.NextVisible(false));
-            throw new ArgumentException($"No visible editable field '{field}'.", nameof(field));
+            var parent = item.Copy();
+            var parts = (field ?? "").Split('.');
+            for (var index = 0; index < parts.Length; index++)
+            {
+                if (index > 0 && (parent.propertyType != SerializedPropertyType.Generic || parent.isArray))
+                    throw new ArgumentException($"No visible editable field '{field}'.", nameof(field));
+                var cursor = parent.Copy();
+                var end = cursor.GetEndProperty();
+                SerializedProperty match = null;
+                if (cursor.NextVisible(true))
+                    do
+                    {
+                        if (SerializedProperty.EqualContents(cursor, end)) break;
+                        if (cursor.name == parts[index] && (index != 0 || cursor.name != "_title")) { match = cursor.Copy(); break; }
+                    } while (cursor.NextVisible(false));
+                parent = match ?? throw new ArgumentException($"No visible editable field '{field}'.", nameof(field));
+            }
+            return parent;
         }
 
-        protected static IReadOnlyList<EditableFieldInfo> VisibleFields(SerializedProperty item)
+        protected static IReadOnlyList<EditableFieldInfo> VisibleFields(SerializedProperty item, string parentPath = null)
         {
             var fields = new List<EditableFieldInfo>();
-            var cursor = item.Copy();
+            var parent = string.IsNullOrEmpty(parentPath) ? item : FindVisibleField(item, parentPath);
+            if (!string.IsNullOrEmpty(parentPath) && (parent.propertyType != SerializedPropertyType.Generic || parent.isArray))
+                throw new ArgumentException($"Field '{parentPath}' is not a supported container.", nameof(parentPath));
+            var cursor = parent.Copy();
             var end = cursor.GetEndProperty();
             if (cursor.NextVisible(true))
                 do
                 {
                     if (SerializedProperty.EqualContents(cursor, end)) break;
-                    if (cursor.name != "_title") fields.Add(new EditableFieldInfo(cursor, FieldType(item, cursor.name)));
+                    if (!string.IsNullOrEmpty(parentPath) || cursor.name != "_title")
+                    {
+                        var path = string.IsNullOrEmpty(parentPath) ? cursor.name : parentPath + "." + cursor.name;
+                        fields.Add(new EditableFieldInfo(cursor, FieldType(item, path), parentPath));
+                    }
                 } while (cursor.NextVisible(false));
             return fields;
         }
 
         private static Type FieldType(SerializedProperty item, string field)
         {
-            for (var type = item.managedReferenceValue?.GetType(); type != null; type = type.BaseType)
+            var current = item.managedReferenceValue?.GetType();
+            foreach (var part in field.Split('.'))
             {
-                var info = type.GetField(field, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-                if (info != null) return info.FieldType;
+                FieldInfo info = null;
+                for (var type = current; type != null; type = type.BaseType)
+                {
+                    info = type.GetField(part, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    if (info != null) break;
+                }
+                if (info == null) return null;
+                current = info.FieldType;
             }
-            return null;
+            return current;
         }
 
         protected void SetField(SerializedProperty item, string field, object value)
@@ -254,6 +278,7 @@ namespace Lumerith.GroupGraph.Editor
         }
         private SerializedProperty Item(SerializedObject serialized, string id) => serialized.FindProperty("_nodes").GetArrayElementAtIndex(Index(id));
         public IReadOnlyList<EditableFieldInfo> Fields(string id) { var serialized = new SerializedObject(Draft); return VisibleFields(Item(serialized, id)); }
+        public IReadOnlyList<EditableFieldInfo> Fields(string id, string parentPath) { var serialized = new SerializedObject(Draft); return VisibleFields(Item(serialized, id), parentPath); }
         public object GetField(string id, string field) { var serialized = new SerializedObject(Draft); return GetField(Item(serialized, id), field); }
         public void SetField(string id, string field, object value)
         { var serialized = new SerializedObject(Draft); serialized.Update(); SetField(Item(serialized, id), field, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }
@@ -316,6 +341,7 @@ namespace Lumerith.GroupGraph.Editor
         }
         private SerializedProperty Item(SerializedObject serialized, string id) => serialized.FindProperty("_entries").GetArrayElementAtIndex(Index(id));
         public IReadOnlyList<EditableFieldInfo> Fields(string id) { var serialized = new SerializedObject(Draft); return VisibleFields(Item(serialized, id)); }
+        public IReadOnlyList<EditableFieldInfo> Fields(string id, string parentPath) { var serialized = new SerializedObject(Draft); return VisibleFields(Item(serialized, id), parentPath); }
         public object GetField(string id, string field) { var serialized = new SerializedObject(Draft); return GetField(Item(serialized, id), field); }
         public void SetField(string id, string field, object value)
         { var serialized = new SerializedObject(Draft); serialized.Update(); SetField(Item(serialized, id), field, value); serialized.ApplyModifiedPropertiesWithoutUndo(); }

@@ -39,10 +39,7 @@ namespace Lumerith.GroupGraph.Mcp.Editor
 
         public GroupGraphMcpFieldContext Field(string itemId, string fieldName)
         {
-            var fields = Graph != null ? Graph.Fields(itemId) : Group.Fields(itemId);
-            var field = fields.SingleOrDefault(candidate => candidate.Name == fieldName)
-                ?? throw new ArgumentException("Field is absent: " + fieldName);
-            return new GroupGraphMcpFieldContext(this, itemId, field);
+            return GroupGraphTool.ResolveField(this, itemId, fieldName);
         }
     }
 

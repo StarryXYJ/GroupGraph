@@ -18,6 +18,17 @@ namespace Lumerith.GroupGraph.Mcp.Tests
     [Serializable] public abstract class McpNodeBase : NodeData { }
     [Serializable] public sealed class McpNode : McpNodeBase { public int Count = 1; public McpTestGroup Target; }
     public enum McpMetadataMode { First, Second }
+    [Serializable] public struct McpNestedLeaf
+    {
+        public int Count;
+        public int Conflict;
+        public McpMetadataMode Mode;
+        public McpTestGroup Target;
+        [HideInInspector] public int Hidden;
+    }
+    [Serializable] public sealed class McpNestedData { public McpNestedLeaf Leaf; public int[] Values = { 1 }; }
+    [Serializable] public sealed class McpNestedNode : McpNodeBase { public McpNestedData Settings = new McpNestedData(); }
+    [Serializable] public sealed class McpNestedEntry : McpEntryBase { public McpNestedData Settings = new McpNestedData(); }
     [Serializable] public sealed class McpMetadataNode : McpNodeBase
     {
         public bool Enabled; public int Count; public float Amount; public string Text;
@@ -151,6 +162,82 @@ namespace Lumerith.GroupGraph.Mcp.Tests
                     Assert.AreEqual(pair.Item2, (int)schema["maxItems"]);
                     Assert.AreEqual("number", (string)schema["items"]["type"]);
                 }
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
+
+        [Test]
+        public void NestedGraphFieldsExposeSchemasAndRejectInvalidEditsWithoutChangingDraft()
+        {
+            GroupGraphTool.RegisterFieldAdapter(new ConflictAdapter());
+            GroupGraphTool.RegisterFieldAdapter(new OtherConflictAdapter());
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            var node = new McpNestedNode(); graph.AddNode(node);
+            AssetDatabase.CreateAsset(graph, Path);
+            var target = ScriptableObject.CreateInstance<McpTestGroup>();
+            AssetDatabase.AddObjectToAsset(target, graph);
+            AssetDatabase.SaveAssets();
+            Assert.IsTrue(AssetDatabase.TryGetGUIDAndLocalFileIdentifier(target, out string guid, out long localId));
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                JObject Fields()
+                {
+                    var request = SessionArgs("fields", id); request["item_id"] = node.Id;
+                    return new JObject(((JArray)JToken.FromObject(Call(request).Data)).Select(field => new JProperty((string)field["name"], field)));
+                }
+                JObject Set(string field, JToken value) => Step("set_field", ("item_id", node.Id), ("field", field), ("value", value));
+                var fields = Fields();
+                Assert.AreEqual("integer", (string)fields["Settings.Leaf.Count"]["value_schema"]["type"]);
+                Assert.AreEqual("integer", (string)fields["Settings.Leaf.Conflict"]["value_schema"]["type"]);
+                CollectionAssert.AreEqual(new[] { "First", "Second" }, fields["Settings.Leaf.Mode"]["value_schema"]["enum"].Values<string>().ToArray());
+                Assert.IsNotNull(fields["Settings.Leaf.Target"]["value_schema"]["oneOf"]);
+                Assert.IsNull(fields["Settings.Leaf.Hidden"]);
+                Assert.IsNull(fields["Settings.Values.Array"]);
+                Call(Batch(id,
+                    Set("Settings.Leaf.Count", 7), Set("Settings.Leaf.Mode", "Second"),
+                    Set("Settings.Leaf.Target", new JObject { ["guid"] = guid, ["local_file_id"] = localId.ToString(System.Globalization.CultureInfo.InvariantCulture) })));
+                Assert.IsInstanceOf<ErrorResponse>(CommandRegistry.ExecuteCommand("groupgraph", Batch(id, Set("Settings.Leaf.Count", "invalid")), null));
+                Assert.IsInstanceOf<ErrorResponse>(CommandRegistry.ExecuteCommand("groupgraph", Batch(id, Set("Settings.Leaf.Hidden", 9)), null));
+                Assert.IsInstanceOf<ErrorResponse>(CommandRegistry.ExecuteCommand("groupgraph", Batch(id, Set("Settings.Values.Array", 9)), null));
+                fields = Fields();
+                Assert.AreEqual(7, (int)fields["Settings.Leaf.Count"]["value"]);
+                Assert.AreEqual("Second", (string)fields["Settings.Leaf.Mode"]["value"]);
+                Assert.AreEqual(guid, (string)fields["Settings.Leaf.Target"]["value"]["guid"]);
+                Assert.AreEqual(0, node.Settings.Leaf.Count);
+                Call(SessionArgs("commit", id)); id = null;
+                var committed = (McpNestedNode)graph.Nodes.Single();
+                Assert.AreEqual(7, committed.Settings.Leaf.Count);
+                Assert.AreEqual(McpMetadataMode.Second, committed.Settings.Leaf.Mode);
+                Assert.AreSame(target, committed.Settings.Leaf.Target);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
+
+        [Test]
+        public void NestedGroupFieldsRespectCancelAndCommit()
+        {
+            var group = ScriptableObject.CreateInstance<McpTestGroup>();
+            AssetDatabase.CreateAsset(group, Path);
+            var window = DocumentEditorOpening.Open(group, typeof(McpGroupWindow));
+            string id = null;
+            try
+            {
+                for (var attempt = 0; attempt < 2; attempt++)
+                {
+                    id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                    var result = Data(Call(Batch(id,
+                        Step("insert_entry", ("type_id", TypeId(typeof(McpNestedEntry))), ("index", 0), ("alias", "entry")),
+                        Step("set_field", ("item_id", "@entry"), ("field", "Settings.Leaf.Count"), ("value", 12)))));
+                    var request = SessionArgs("fields", id); request["item_id"] = (string)result["aliases"]["entry"];
+                    Assert.AreEqual(12, (int)JToken.FromObject(Call(request).Data).Single(field => (string)field["name"] == "Settings.Leaf.Count")["value"]);
+                    Assert.IsEmpty(group.Entries);
+                    Call(SessionArgs(attempt == 0 ? "cancel" : "commit", id)); id = null;
+                    if (attempt == 0) Assert.IsEmpty(group.Entries);
+                }
+                Assert.AreEqual(12, ((McpNestedEntry)group.Entries.Single()).Settings.Leaf.Count);
             }
             finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
         }
