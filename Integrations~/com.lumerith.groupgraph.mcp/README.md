@@ -18,7 +18,9 @@ For project-scoped tools, select the Unity instance with `set_active_instance`, 
 {"tool_name":"groupgraph","parameters":{"action":"begin","asset_path":"Assets/ExampleGroup.asset"}}
 ```
 
-In an isolated Unity 6000.6.8f1 test with the 10.3.0 HTTP server, the default server configuration did not expose `groupgraph` or `execute_custom_tool` to an external MCP client. Starting the server with `--project-scoped-tools` exposed the dispatcher and allowed graph editing. The Unity Editor and client must connect to that same server. Other server configurations and versions may behave differently.
+In an isolated Unity 6000.6.8f1 test with MCP for Unity 10.3.0 over HTTP, Unity discovered and enabled `groupgraph` and `storystage`, but the default server configuration exposed neither the direct tools nor `execute_custom_tool` to the external client. A direct call returned `Unknown tool`. Starting the server with `--project-scoped-tools` exposed the dispatcher and allowed graph editing. In the MCP for Unity window, the Tools section also has a **Project-Scoped Tools** setting; restart the server after changing its launch settings, then reconnect the client. The Unity Editor and client must connect to that same server. The direct-tool discovery failure's cause is not established, and other server configurations and versions may behave differently.
+
+During these HTTP tests, a client disconnect produced an `anyio.ClosedResourceError` in the server's MCP Python SDK SSE writer after session termination. Completed operations remained successful; the underlying cause and behavior in other versions have not been verified.
 
 1. `begin` with `asset_path` returns `session_id` and opens an isolated draft.
 2. `types` lists allowed `type_id` values; `inspect` returns node/slot/edge data or ordered group entries. `fields` with `item_id` lists field names, value types, supported writes, values, and enum names.
