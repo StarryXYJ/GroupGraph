@@ -12,6 +12,14 @@ The asset must be a GroupGraph graph or group. A registered `GraphDocumentEditPo
 
 The provider discovers one custom tool named `groupgraph`. Depending on the MCP for Unity server settings, it may be exposed directly or through its `execute_custom_tool` entry point. Client tool lists can require a reconnect after installation or recompilation.
 
+For project-scoped tools, select the Unity instance with `set_active_instance`, inspect `mcpforunity://custom-tools`, and pass the tool name and arguments to `execute_custom_tool`:
+
+```json
+{"tool_name":"groupgraph","parameters":{"action":"begin","asset_path":"Assets/ExampleGroup.asset"}}
+```
+
+In an isolated Unity 6000.6.8f1 test with the 10.3.0 HTTP server, the default server configuration did not expose `groupgraph` or `execute_custom_tool` to an external MCP client. Starting the server with `--project-scoped-tools` exposed the dispatcher and allowed graph editing. The Unity Editor and client must connect to that same server. Other server configurations and versions may behave differently.
+
 1. `begin` with `asset_path` returns `session_id` and opens an isolated draft.
 2. `types` lists allowed `type_id` values; `inspect` returns node/slot/edge data or ordered group entries. `fields` with `item_id` lists field names, value types, supported writes, values, and enum names.
 3. `add_node`, `insert_entry`, `set_field`, `rename`, `move`, `remove`, `connect` and `disconnect` edit the draft. Use their returned IDs, or batch edits with `apply_operations`. For single-step `set_field`, pass the JSON-encoded string `value_json`, e.g. `2.5`, `true`, `"hello"`, `[1,2,3]`, or `null`. In a batch, use native JSON `value` or `value_json`. Object references accept an asset path string, null, or an exact identity object such as `{"guid":"<asset GUID>","local_file_id":"123456789"}`. The local file ID is a decimal string to preserve 64-bit precision. `fields` returns a value schema for writable fields, paths for main assets and exact identities (including the informational asset path) for subassets. Enums use a named value.
