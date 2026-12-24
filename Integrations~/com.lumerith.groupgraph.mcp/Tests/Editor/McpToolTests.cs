@@ -57,6 +57,17 @@ namespace Lumerith.GroupGraph.Mcp.Tests
         }
         private sealed class OtherTestOperation : TestOperation { }
 
+        [GroupGraphMcpAutoRegister]
+        private sealed class AutoOperation : IGroupGraphMcpOperation
+        {
+            public string Name => "mcp_test.automatic";
+            public string Description => "Test automatic registration";
+            public JObject Parameters => new JObject { ["type"] = "object" };
+            public string[] ItemIdArguments => Array.Empty<string>();
+            public bool CanHandle(GroupGraphMcpSessionContext context) => context.Document is McpTestGraph;
+            public object Execute(GroupGraphMcpSessionContext context, JObject arguments) => new { registered = true };
+        }
+
         [Test]
         public void OperationRegistrationRejectsDifferentOwners()
         {
@@ -87,6 +98,24 @@ namespace Lumerith.GroupGraph.Mcp.Tests
             var args = SessionArgs("apply_operations", id);
             args["operations"] = new JArray(operations);
             return args;
+        }
+
+        [Test]
+        public void AttributedOperationIsAvailableWithoutManualRegistration()
+        {
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            AssetDatabase.CreateAsset(graph, Path);
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                var extensions = Data(Call(SessionArgs("extensions", id)));
+                Assert.IsTrue(((JArray)extensions["operations"]).Any(operation => (string)operation["name"] == "mcp_test.automatic"));
+                var invocation = SessionArgs("invoke", id); invocation["operation"] = "mcp_test.automatic";
+                Assert.IsTrue((bool)Data(Call(invocation))["registered"]);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
         }
 
         [Test]

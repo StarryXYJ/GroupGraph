@@ -6,6 +6,9 @@ using UnityEngine;
 
 namespace Lumerith.GroupGraph.Mcp.Editor
 {
+    [AttributeUsage(AttributeTargets.Class, Inherited = false)]
+    public sealed class GroupGraphMcpAutoRegisterAttribute : Attribute { }
+
     /// <summary>Access to one staged document. Extensions must edit through its session.</summary>
     public sealed class GroupGraphMcpSessionContext
     {

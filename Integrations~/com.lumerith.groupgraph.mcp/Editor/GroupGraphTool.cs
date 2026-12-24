@@ -68,6 +68,27 @@ namespace Lumerith.GroupGraph.Mcp.Editor
             AssemblyReloadEvents.beforeAssemblyReload += Clear;
             EditorApplication.quitting += Clear;
             EditorApplication.update += Expire;
+            RegisterAttributedExtensions();
+        }
+
+        private static void RegisterAttributedExtensions()
+        {
+            foreach (var type in TypeCache.GetTypesWithAttribute<GroupGraphMcpAutoRegisterAttribute>().OrderBy(type => type.FullName, StringComparer.Ordinal))
+            {
+                try
+                {
+                    if (type.IsAbstract || type.ContainsGenericParameters) throw new InvalidOperationException("Extension must be a concrete type.");
+                    var instance = Activator.CreateInstance(type, true);
+                    if (!(instance is IGroupGraphMcpDocumentExtension) && !(instance is IGroupGraphMcpGraphExtension) &&
+                        !(instance is IGroupGraphMcpFieldAdapter) && !(instance is IGroupGraphMcpOperation))
+                        throw new InvalidOperationException("Extension does not implement a supported MCP interface.");
+                    if (instance is IGroupGraphMcpDocumentExtension document) RegisterDocumentExtension(document);
+                    else if (instance is IGroupGraphMcpGraphExtension graph) RegisterGraphExtension(graph);
+                    if (instance is IGroupGraphMcpFieldAdapter field) RegisterFieldAdapter(field);
+                    if (instance is IGroupGraphMcpOperation operation) RegisterOperation(operation);
+                }
+                catch (Exception exception) { Debug.LogError($"Could not register GroupGraph MCP extension {type.FullName}: {exception.Message}"); }
+            }
         }
 
         public static void RegisterGraphExtension(IGroupGraphMcpGraphExtension extension)

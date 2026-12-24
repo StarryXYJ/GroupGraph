@@ -48,13 +48,13 @@ Operations are executed in order. An optional unique alias on `add_node` or `ins
 
 ## Extending the integration
 
-Business Editor assemblies reference `Lumerith.GroupGraph.Mcp.Editor` and register extensions once on domain load. Three independent registrations are available:
+Business Editor assemblies reference `Lumerith.GroupGraph.Mcp.Editor`. Mark a concrete extension with `[GroupGraphMcpAutoRegister]` to register it automatically on domain load; it must have a parameterless constructor. Registration failures are reported in the Unity Console without disabling other extensions. Three independent extension interfaces are available:
 
 - `IGroupGraphMcpDocumentExtension`: one owner per exact Graph or Group document type. Implement `Validate`, `Preview` (additional response data under `extension`) and `Commit`. Validation and preview must not change persistent assets. The commit handler owns business transaction effects and calls `context.Commit()` or the appropriate session's commit API. The original document is checked before commit.
 - `IGroupGraphMcpFieldAdapter`: match a visible field using `CanHandle`, return its JSON schema and metadata, implement `Read`, `Validate` and `Write` through the field context. `fields` reports `writable`, `value`, `value_schema` and `metadata`. Multiple matching adapters are rejected; an adapter can handle a specific field or custom type. Validate before changing the draft.
 - `IGroupGraphMcpOperation`: declare a namespaced `Name`, `Description`, JSON object parameter schema, applicable document predicate and `Execute`. Return the operation result and declare `ItemIdArguments` for top-level arguments that accept batch aliases. Validate input before editing; operations must only stage edits and must not commit, dispose sessions or create persistent assets. The dispatcher records successful calls automatically.
 
-For example, a business package can register its implementations with the following Editor initializer:
+Explicit registration remains available for existing integrations or extensions that need construction arguments. For example:
 
 ```csharp
 [UnityEditor.InitializeOnLoad]
