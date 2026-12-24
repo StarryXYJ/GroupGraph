@@ -713,6 +713,17 @@ namespace Lumerith.GroupGraph.Tests
         }
 
         [Test]
+        public void DiscoveryIncludesEligibleConcreteFamilyAndHonorsFilters()
+        {
+            CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestNode)), typeof(TestNode));
+            CollectionAssert.Contains(TypeDiscovery.ConcreteTypes(typeof(TestEntry)), typeof(TestEntry));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestNodeBase)), typeof(TestNodeBase));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(TestEntryBase)), typeof(TestEntryBase));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(HiddenTestNode)), typeof(HiddenTestNode));
+            CollectionAssert.DoesNotContain(TypeDiscovery.ConcreteTypes(typeof(HiddenTestEntry)), typeof(HiddenTestEntry));
+        }
+
+        [Test]
         public void ValidationReportsCorruptTopologyWithoutChangingTheDocument()
         {
             var graph = ScriptableObject.CreateInstance<TestGraph>();

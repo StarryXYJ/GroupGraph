@@ -14,10 +14,10 @@ namespace Lumerith.GroupGraph.Editor
             if (baseType == null) throw new ArgumentNullException(nameof(baseType));
             if (!Cache.TryGetValue(baseType, out var types))
             {
-                types = TypeCache.GetTypesDerivedFrom(baseType)
+                types = new[] { baseType }.Concat(TypeCache.GetTypesDerivedFrom(baseType))
                     .Where(type => !type.IsAbstract && !type.IsGenericType && type.IsSerializable && type.GetConstructor(Type.EmptyTypes) != null &&
                         !Attribute.IsDefined(type, typeof(HideFromGroupGraphMenuAttribute), false))
-                    .OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
+                    .Distinct().OrderBy(type => type.FullName, StringComparer.Ordinal).ToArray();
                 Cache.Add(baseType, types);
             }
             return types;
