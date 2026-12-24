@@ -426,9 +426,33 @@ namespace Lumerith.GroupGraph.Mcp.Editor
                     value_type = field.ValueType?.FullName, writable = adapter != null || field.IsWritable,
                     enum_values = field.ValueType != null && field.ValueType.IsEnum ? Enum.GetNames(field.ValueType) : null,
                     value = adapter != null ? adapter.Read(fieldContext) : FieldValue(session, id, field),
-                    value_schema = adapter != null ? adapter.ValueSchema(fieldContext) : field.PropertyType == SerializedPropertyType.ObjectReference ? ObjectReferenceSchema() : null, metadata = adapter?.Describe(fieldContext) };
+                    value_schema = adapter != null ? adapter.ValueSchema(fieldContext) : DefaultValueSchema(field), metadata = adapter?.Describe(fieldContext) };
             }).ToArray();
         }
+
+        private static JObject DefaultValueSchema(EditableFieldInfo field)
+        {
+            if (!field.IsWritable) return null;
+            switch (field.PropertyType)
+            {
+                case SerializedPropertyType.Boolean: return new JObject { ["type"] = "boolean" };
+                case SerializedPropertyType.Integer: return new JObject { ["type"] = "integer" };
+                case SerializedPropertyType.Float: return new JObject { ["type"] = "number" };
+                case SerializedPropertyType.String: return new JObject { ["type"] = "string" };
+                case SerializedPropertyType.Enum: return new JObject { ["type"] = "string", ["enum"] = new JArray(Enum.GetNames(field.ValueType)) };
+                case SerializedPropertyType.ObjectReference: return ObjectReferenceSchema();
+                case SerializedPropertyType.Vector2: return NumberArraySchema(2);
+                case SerializedPropertyType.Vector3: return NumberArraySchema(3);
+                case SerializedPropertyType.Vector4: case SerializedPropertyType.Color: return NumberArraySchema(4);
+                default: return null;
+            }
+        }
+
+        private static JObject NumberArraySchema(int length) => new JObject
+        {
+            ["type"] = "array", ["minItems"] = length, ["maxItems"] = length,
+            ["items"] = new JObject { ["type"] = "number" }
+        };
         private static IGroupGraphMcpFieldAdapter FindAdapter(GroupGraphMcpFieldContext context)
         {
             var matches = FieldAdapters.Where(adapter => adapter.CanHandle(context)).ToArray();

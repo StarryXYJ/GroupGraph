@@ -17,6 +17,12 @@ namespace Lumerith.GroupGraph.Mcp.Tests
     public sealed class McpGroupWindow : GroupEditorBase { protected override Type EntryBaseType => typeof(McpEntryBase); protected override Type DocumentType => typeof(McpTestGroup); }
     [Serializable] public abstract class McpNodeBase : NodeData { }
     [Serializable] public sealed class McpNode : McpNodeBase { public int Count = 1; public McpTestGroup Target; }
+    public enum McpMetadataMode { First, Second }
+    [Serializable] public sealed class McpMetadataNode : McpNodeBase
+    {
+        public bool Enabled; public int Count; public float Amount; public string Text;
+        public McpMetadataMode Mode; public Vector2 Offset; public Vector3 Point; public Vector4 Bounds; public Color Tint;
+    }
     public sealed class McpGraphWindow : GraphEditorBase { protected override Type NodeBaseType => typeof(McpNodeBase); protected override Type DocumentType => typeof(McpTestGraph); }
     [Serializable] public sealed class McpConflictNode : McpNodeBase { public int Conflict; }
 
@@ -114,6 +120,37 @@ namespace Lumerith.GroupGraph.Mcp.Tests
                 Assert.IsTrue(((JArray)extensions["operations"]).Any(operation => (string)operation["name"] == "mcp_test.automatic"));
                 var invocation = SessionArgs("invoke", id); invocation["operation"] = "mcp_test.automatic";
                 Assert.IsTrue((bool)Data(Call(invocation))["registered"]);
+            }
+            finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
+        }
+
+        [Test]
+        public void CommonFieldSchemasAreGeneratedWithoutAdapters()
+        {
+            var graph = ScriptableObject.CreateInstance<McpTestGraph>();
+            var node = new McpMetadataNode(); graph.AddNode(node);
+            AssetDatabase.CreateAsset(graph, Path);
+            var window = DocumentEditorOpening.Open(graph, typeof(McpGraphWindow));
+            string id = null;
+            try
+            {
+                id = (string)Data(Call(new JObject { ["action"] = "begin", ["asset_path"] = Path }))["session_id"];
+                var request = SessionArgs("fields", id); request["item_id"] = node.Id;
+                var fields = JArray.FromObject(Call(request).Data);
+                JObject Schema(string name) => (JObject)fields.Single(field => (string)field["name"] == name)["value_schema"];
+                Assert.AreEqual("boolean", (string)Schema("Enabled")["type"]);
+                Assert.AreEqual("integer", (string)Schema("Count")["type"]);
+                Assert.AreEqual("number", (string)Schema("Amount")["type"]);
+                Assert.AreEqual("string", (string)Schema("Text")["type"]);
+                CollectionAssert.AreEqual(new[] { "First", "Second" }, Schema("Mode")["enum"].Values<string>().ToArray());
+                foreach (var pair in new[] { ("Offset", 2), ("Point", 3), ("Bounds", 4), ("Tint", 4) })
+                {
+                    var schema = Schema(pair.Item1);
+                    Assert.AreEqual("array", (string)schema["type"]);
+                    Assert.AreEqual(pair.Item2, (int)schema["minItems"]);
+                    Assert.AreEqual(pair.Item2, (int)schema["maxItems"]);
+                    Assert.AreEqual("number", (string)schema["items"]["type"]);
+                }
             }
             finally { if (id != null) Call(SessionArgs("cancel", id)); window.Close(); }
         }
